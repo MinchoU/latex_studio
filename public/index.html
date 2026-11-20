@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LaTeX Studio</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23137a5a'/><text x='16' y='22' font-size='15' font-family='Georgia,serif' fill='white' text-anchor='middle'>TeX</text></svg>">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="topbar">
+  <button id="projBtn" class="proj" title="프로젝트 열기"><span class="logo">TeX</span><span id="projName">프로젝트 선택</span><span class="caret">▾</span></button>
+  <div class="sep"></div>
+  <label class="field" title="메인 파일">main <select id="mainSel"></select></label>
+  <label class="field" title="엔진">
+    <select id="engineSel"><option>pdflatex</option><option>xelatex</option><option>lualatex</option></select>
+  </label>
+  <label class="toggle" title="저장하면 자동 컴파일"><input type="checkbox" id="autoChk"> 자동</label>
+  <button id="compileBtn" class="primary" title="컴파일 (⌘S / ⌘↵)"><span id="compileDot" class="dot"></span><span id="compileLabel">Compile</span></button>
+  <button id="logBtn" class="ghost" title="로그와 에러">
+    <span id="errCount" class="badge err hidden">0</span><span id="warnCount" class="badge warn hidden">0</span> Log
+  </button>
+  <div class="spacer"></div>
+  <button id="verBtn" class="ghost" title="버전 기록: Claude 작업·직접 수정마다 자동 저장, 아무 두 시점이나 비교/복원">🕘 버전</button>
+  <button id="gitBtn" class="ghost hidden" title="커밋 + pull + push"><span>⇅</span> <span id="gitLabel">Sync</span></button>
+  <a id="dlBtn" class="ghost btn" title="PDF 다운로드">↓ PDF</a>
+  <button id="setBtn" class="ghost" title="설정">⚙</button>
+  <button id="claudeBtn" class="claude" title="Claude 패널 (⌘J)">✦ Claude</button>
+</header>
+
+<main id="layout">
+  <aside id="tree">
+    <div class="pane-head">
+      <span>파일</span>
+      <span class="actions">
+        <button id="newFileBtn" class="icon" title="새 파일 (폴더는 끝에 /)">＋</button>
+        <button id="refreshBtn" class="icon" title="새로고침">↻</button>
+      </span>
+    </div>
+    <div id="newFileRow" class="hidden"><input id="newFileInput" placeholder="sections/intro.tex 또는 figs/"></div>
+    <div id="fileList"></div>
+    <div class="drop-hint">파일을 여기로 끌어다 놓으면 업로드</div>
+  </aside>
+  <div class="splitter" data-col="tree"></div>
+
+  <section id="editorCol">
+    <div id="tabs"></div>
+    <div id="banner" class="hidden"></div>
+    <div id="editor"></div>
+    <div id="viewer" class="hidden"></div>
+    <div id="diffPane" class="hidden"></div>
+    <div id="logPanel" class="hidden">
+      <div class="pane-head">
+        <span id="logTitle">로그</span>
+        <span class="actions">
+          <button id="fixBtn" class="claude small hidden">✦ Claude로 고치기</button>
+          <button id="rawLogBtn" class="ghost small">원본 로그</button>
+          <button id="closeLogBtn" class="icon">✕</button>
+        </span>
+      </div>
+      <div id="logList"></div>
+      <pre id="rawLog" class="hidden"></pre>
+    </div>
+  </section>
+  <div class="splitter" data-col="pdf"></div>
+
+  <section id="pdfCol">
+    <div class="pane-head">
+      <span id="pdfInfo">PDF</span>
+      <span class="actions">
+        <button id="notesBtn" class="ghost small" title="PDF 메모 목록 (PDF에서 텍스트를 드래그하면 메모 추가)">✎ 메모 <span id="notesCount" class="muted"></span></button>
+        <button id="syncFwdBtn" class="ghost small" title="커서 위치를 PDF에서 보기 (⌘.)">→ PDF</button>
+        <button id="zoomOut" class="icon">−</button>
+        <button id="zoomFit" class="ghost small">맞춤</button>
+        <button id="zoomIn" class="icon">＋</button>
+      </span>
+    </div>
+    <div id="pdf"><div class="empty">아직 PDF가 없습니다. ⌘S로 컴파일하세요.</div></div>
+    <div id="notesList" class="hidden"></div>
+  </section>
+  <div class="splitter" data-col="chat"></div>
+
+  <aside id="chat">
+    <div class="pane-head">
+      <span>✦ Claude <button id="planBadge" class="plan-badge hidden" title="Claude 계정 · 설정"></button></span>
+      <span class="actions">
+        <button id="aiCfgBtn" class="ghost small" title="모델 · effort 설정"><span id="aiCfgLabel">기본 모델</span> ▾</button>
+        <button id="histBtn" class="ghost small" title="지난 대화 보기 / 이어가기">기록</button>
+        <button id="newChatBtn" class="ghost small" title="새 대화">새 대화</button>
+      </span>
+    </div>
+    <div id="claudeGate" class="hidden"></div>
+    <div id="sessBar" class="hidden"></div>
+    <div id="messages">
+      <div class="hint">
+        <b>사용법</b>
+        <ul>
+          <li data-i18n-html="hint.1">여기에 요청하면 Claude가 프로젝트 파일을 직접 고칩니다. 바뀐 내용은 에디터에 바로 들어오고 자동으로 컴파일됩니다.</li>
+          <li data-i18n-html="hint.2">에디터에서 텍스트를 선택하고 <kbd>⌘K</kbd>를 누르면 그 부분만 다듬습니다. 결과는 diff로 보고 수락하거나 거절합니다.</li>
+          <li data-i18n-html="hint.3">PDF를 더블클릭하면 해당 소스 줄로, 에디터에서 단어를 더블클릭하면 PDF의 그 단어로 이동합니다(<kbd>⌘.</kbd>은 커서 줄 기준).</li>
+        </ul>
+      </div>
+    </div>
+    <div id="chatHist" class="hidden"></div>
+    <div id="aiCfg" class="hidden">
+      <div class="cfg-sec">채팅</div>
+      <label class="cfg-row"><span>모델</span><select id="chatModelSel" class="model-sel"></select></label>
+      <input id="chatModelCustom" class="cfg-custom hidden" placeholder="모델 ID 직접 입력 (예: claude-opus-4-7)">
+      <div class="cfg-row"><span>Effort</span><div class="seg" id="chatEffort"></div></div>
+      <div class="cfg-sec">⌘K 인라인 편집</div>
+      <label class="cfg-row"><span>모델</span><select id="inlineModelSel" class="model-sel"></select></label>
+      <input id="inlineModelCustom" class="cfg-custom hidden" placeholder="모델 ID 직접 입력">
+      <div class="cfg-row"><span>Effort</span><div class="seg" id="inlineEffort"></div></div>
+      <div class="cfg-note">Effort가 생각(thinking)의 양을 정합니다. 높을수록 더 오래 생각하고 느려집니다. 생각 내용은 CLI가 넘겨주지 않아 “생각 중” 표시와 시간만 보입니다. 바꾼 설정은 다음 메시지부터 적용되고, 같은 대화 안에서 모델을 바꿔도 맥락은 이어집니다.</div>
+    </div>
+    <div id="chatInputWrap">
+      <div id="ctxChips"></div>
+      <div id="chatImgs" class="hidden"></div>
+      <textarea id="chatInput" rows="3" placeholder="예: related work 단락을 더 간결하게 / Table 2를 booktabs로 바꿔줘 (이미지는 붙여넣기·드래그·📎)"></textarea>
+      <div class="chat-actions">
+        <button id="attachBtn" class="icon" title="이미지 첨부 (붙여넣기 ⌘V / 드래그도 가능)">📎</button>
+        <input id="attachInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
+        <span class="muted small" id="chatStatus"></span>
+        <button id="stopBtn" class="ghost small hidden">중지</button>
+        <button id="sendBtn" class="claude small">보내기 ↵</button>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<!-- project picker -->
+<div id="modal" class="modal hidden">
+  <div class="modal-card">
+    <div class="modal-head"><b>프로젝트</b><button id="closeModal" class="icon">✕</button></div>
+    <div id="projList"></div>
+    <div class="modal-sec">
+      <div class="sec-title">git으로 가져오기 (Overleaf / GitHub)</div>
+      <input id="olUrl" placeholder="https://git.overleaf.com/xxxx 또는 git@github.com:me/paper.git">
+      <input id="olToken" type="password" placeholder="토큰 (선택) — Overleaf 직접 연결일 때만 필요">
+      <button id="olClone" class="primary small">Clone</button>
+      <div class="muted small">GitHub은 이미 맥에 설정된 인증(SSH 키, gh, 키체인)을 그대로 씁니다. 토큰을 넣으면 키체인에 저장되고 이후 Sync(⇅)에도 쓰입니다.</div>
+    </div>
+    <div class="modal-sec two">
+      <div><div class="sec-title">새 프로젝트</div><input id="newProjName" placeholder="my-paper"><button id="newProjBtn" class="ghost small">만들기</button></div>
+      <div><div class="sec-title">기존 폴더 열기</div><div class="in-row"><input id="openPath" placeholder="~/Documents/paper"><button id="browseBtn" class="ghost small">찾아보기…</button></div><button id="openPathBtn" class="ghost small">열기</button></div>
+    </div>
+    <div id="browser" class="modal-sec hidden"></div>
+    <div id="modalMsg"></div>
+  </div>
+</div>
+
+<!-- settings -->
+<div id="setModal" class="modal hidden">
+  <div class="modal-card">
+    <div class="modal-head"><b>설정</b><button id="closeSet" class="icon">✕</button></div>
+    <div class="modal-sec"><div class="sec-title">Language · 언어</div><div class="seg lang-seg" id="langSeg"><button data-l="en">English</button><button data-l="ko">한국어</button></div></div>
+    <div class="modal-sec"><div class="sec-title">Claude 계정</div><div id="acctBox"></div></div>
+  </div>
+</div>
+
+<!-- inline ⌘K -->
+<div id="inline" class="hidden">
+  <div class="inline-head">
+    <input id="inlineInput" placeholder="어떻게 바꿀까요? (↵ 실행, Esc 닫기)">
+    <select id="inlineModel" class="model-sel" title="인라인 모델 (⚙ 설정과 같음)"></select>
+  </div>
+  <div id="inlinePresets"></div>
+  <div id="inlineDiff" class="hidden"></div>
+  <div id="inlineActions" class="hidden">
+    <button id="inlineAccept" class="primary small">수락 ⌘↵</button>
+    <button id="inlineRetry" class="ghost small">다시</button>
+    <button id="inlineReject" class="ghost small">거절 Esc</button>
+    <span id="inlineStatus" class="muted small"></span>
+  </div>
+</div>
+
+<!-- PDF highlight memos -->
+<button id="annoBtn" class="hidden" title="선택한 부분에 메모 달기">✎ 메모</button>
+<div id="annoTip" class="hidden"></div>
+<div id="sessCard" class="hidden"></div>
+<div id="verPane" class="hidden"></div>
+<div id="promptView" class="hidden"></div>
+<div id="annoPop" class="hidden">
+  <div class="anno-num" id="annoNum"></div>
+  <div class="anno-quote" id="annoQuote"></div>
+  <textarea id="annoText" rows="3" placeholder="메모 (⌘↵ 저장, Esc 닫기)"></textarea>
+  <div class="anno-actions">
+    <button id="annoSave" class="primary small">저장</button>
+    <button id="annoAsk" class="claude small hidden" title="이 메모를 Claude에게 보내 반영">✦ Claude에게</button>
+    <button id="annoSrc" class="ghost small hidden" title="소스로 이동">소스</button>
+    <button id="annoResolve" class="ghost small hidden">완료</button>
+    <span class="spacer"></span>
+    <button id="annoDel" class="ghost small hidden">삭제</button>
+  </div>
+</div>
+
+<div id="toast" class="hidden"></div>
+<script type="module" src="bundle.js"></script>
+</body>
+</html>

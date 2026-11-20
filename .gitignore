@@ -1,0 +1,9 @@
+node_modules/
+# build output (npm run build)
+public/bundle.js
+public/bundle.js.map
+public/pdf.worker.min.mjs
+# native app binary (mac/build.sh)
+mac/LaTeXStudio
+*.bak*
+.DS_Store

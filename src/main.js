@@ -1874,9 +1874,13 @@ addEventListener('resize', () => setCols());
 async function openModal() {
   $('#modal').classList.remove('hidden'); $('#modalMsg').textContent = '';
   const { projects, root } = await api('GET', '/api/projects');
-  $('#projList').innerHTML = projects.length ? projects.map(p => `<div class="proj-row" data-p="${esc(p.path)}"><b>${esc(p.name)}</b>${p.git ? '<span class="g">git</span>' : ''}<span class="p">${esc(p.path)}</span></div>`).join('')
+  $('#projList').innerHTML = projects.length ? projects.map(p => `<div class="proj-row" data-p="${esc(p.path)}"><b>${esc(p.name)}</b>${p.git ? '<span class="g">git</span>' : ''}<span class="p">${esc(p.path)}</span><button class="ghost small new-win" data-win="${esc(p.path)}" title="${_t('새 창에서 열기')}">↗ ${_t('새 창')}</button></div>`).join('')
     : `<div class="proj-row muted">${_t("프로젝트가 없습니다. 아래에서 만들거나 가져오세요. (기본 폴더: {r})", { r: esc(root) })}</div>`;
-  $('#projList').querySelectorAll('[data-p]').forEach(r => r.onclick = () => { $('#modal').classList.add('hidden'); switchProject(r.dataset.p); });
+  $('#projList').querySelectorAll('[data-p]').forEach(r => r.onclick = e => {
+    // ↗ new window: the native app turns window.open into another app window; a browser opens a tab
+    const nw = e.target.closest('[data-win]'); if (nw) { window.open('/#p=' + encodeURIComponent(nw.dataset.win), '_blank'); if (S.proj) $('#modal').classList.add('hidden'); return; }
+    $('#modal').classList.add('hidden'); switchProject(r.dataset.p);
+  });
 }
 $('#projBtn').onclick = openModal;
 $('#closeModal').onclick = () => S.proj && $('#modal').classList.add('hidden');
@@ -2088,7 +2092,8 @@ async function switchProject(p) {
 }
 
 (async () => {
-  const h = new URLSearchParams(location.hash.slice(1)).get('p') || LS.get('lastProj', null);
+  // #pick (File ▸ New Window): start at the project picker instead of the last project
+  const h = location.hash === '#pick' ? null : new URLSearchParams(location.hash.slice(1)).get('p') || LS.get('lastProj', null);
   if (h) { try { await api('GET', '/api/config?' + new URLSearchParams({ p: h })); await switchProject(h); return; } catch {} }
   openModal();
 })();

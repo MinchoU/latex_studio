@@ -302,6 +302,8 @@ export const EN = {
  "LaTeX Studio는 이 컴퓨터의 Claude Code로 요청을 보냅니다. 어느 계정·요금제로 실행되는지 확인하고 시작하세요.": "LaTeX Studio sends requests through Claude Code on this computer. Check which account and plan they will run on before you start.",
  "Claude를 쓸 준비가 됐습니다": "Claude is ready",
  "설정": "Settings",
+ "새 창에서 열기": "Open in a new window",
+ "새 창": "New window",
  "찾아보기…": "Browse…",
  "Claude 계정": "Claude account",
  "Claude 계정 · 설정": "Claude account · settings"

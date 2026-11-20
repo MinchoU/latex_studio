@@ -9,8 +9,8 @@ static BOOL kKo = NO;
 static NSString *L(NSString *en, NSString *ko) { return kKo ? ko : en; }
 
 @interface AppDelegate : NSObject <NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, NSWindowDelegate, WKDownloadDelegate>
-@property (strong) NSWindow *window;
-@property (strong) WKWebView *web;
+@property (strong) NSMutableArray<NSWindow *> *wins;   // every open window (each holds one WKWebView)
+@property (strong) WKWebViewConfiguration *cfg;
 @end
 
 @implementation AppDelegate
@@ -45,61 +45,99 @@ static NSString *L(NSString *en, NSString *ko) { return kKo ? ko : en; }
   [t waitUntilExit];
 }
 
-- (void)loadApp {
+// make sure the server runs, then load url (or keep the page's own URL) in web
+- (void)load:(WKWebView *)web url:(NSURL *)url {
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     if (![self serverUp]) {
       [self startServer];
       for (int i = 0; i < 50 && ![self serverUp]; i++) usleep(200000);
     }
     dispatch_async(dispatch_get_main_queue(), ^{
-      NSURL *u = self.web.URL && [self.web.URL.host isEqualToString:@"127.0.0.1"] ? self.web.URL : [NSURL URLWithString:kURL];
-      [self.web loadRequest:[NSURLRequest requestWithURL:u]];
+      NSURL *u = url ?: (web.URL && [web.URL.host isEqualToString:@"127.0.0.1"] ? web.URL : [NSURL URLWithString:kURL]);
+      [web loadRequest:[NSURLRequest requestWithURL:u]];
     });
   });
 }
 
-- (void)applicationDidFinishLaunching:(NSNotification *)n {
-  [self buildMenu];
-  WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
-  cfg.websiteDataStore = [WKWebsiteDataStore defaultDataStore];
-  [cfg.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
-  self.web = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1500, 950) configuration:cfg];
-  self.web.UIDelegate = self;
-  self.web.navigationDelegate = self;
-  if (@available(macOS 13.3, *)) self.web.inspectable = YES;
-  self.web.allowsMagnification = YES;
-
-  self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1500, 950)
-      styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
-      backing:NSBackingStoreBuffered defer:NO];
-  self.window.title = @"LaTeX Studio";
-  self.window.contentView = self.web;
-  self.window.delegate = self;
-  self.window.releasedWhenClosed = NO;
-  self.window.tabbingMode = NSWindowTabbingModeDisallowed;
-  [self.window center];
-  [self.window setFrameAutosaveName:@"MainWindow"];
-  [self.window makeKeyAndOrderFront:nil];
-  [NSApp activateIgnoringOtherApps:YES];
-  [self loadApp];
+// the web view of the frontmost window (menu actions apply to it)
+- (WKWebView *)web {
+  NSWindow *w = NSApp.keyWindow ?: NSApp.mainWindow ?: self.wins.firstObject;
+  return [w.contentView isKindOfClass:[WKWebView class]] ? (WKWebView *)w.contentView : (WKWebView *)self.wins.firstObject.contentView;
 }
 
+// a new window; cfg is the one WebKit hands over for window.open, else the shared one
+- (WKWebView *)newWindowWithConfig:(WKWebViewConfiguration *)cfg {
+  WKWebView *web = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1500, 950) configuration:cfg ?: self.cfg];
+  web.UIDelegate = self;
+  web.navigationDelegate = self;
+  if (@available(macOS 13.3, *)) web.inspectable = YES;
+  web.allowsMagnification = YES;
+  [web addObserver:self forKeyPath:@"title" options:0 context:nil];
+
+  NSWindow *win = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1500, 950)
+      styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
+      backing:NSBackingStoreBuffered defer:NO];
+  win.title = @"LaTeX Studio";
+  win.contentView = web;
+  win.delegate = self;
+  win.releasedWhenClosed = NO;
+  win.tabbingMode = NSWindowTabbingModeDisallowed;
+  NSWindow *front = NSApp.keyWindow ?: self.wins.lastObject;
+  if (!self.wins.count) { [win center]; [win setFrameAutosaveName:@"MainWindow"]; }
+  else if (front) { [win setFrame:front.frame display:NO]; [win setFrameTopLeftPoint:[win cascadeTopLeftFromPoint:NSMakePoint(NSMinX(front.frame), NSMaxY(front.frame))]]; }
+  [self.wins addObject:win];
+  [win makeKeyAndOrderFront:nil];
+  return web;
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)n {
+  [self buildMenu];
+  self.wins = [NSMutableArray new];
+  self.cfg = [WKWebViewConfiguration new];
+  self.cfg.websiteDataStore = [WKWebsiteDataStore defaultDataStore];
+  [self.cfg.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
+  self.cfg.preferences.javaScriptCanOpenWindowsAutomatically = YES; // only our own pages can open windows (see createWebView)
+#ifdef SELFTEST
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 7 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    [self newWindow:nil];
+    [self.wins.firstObject.contentView evaluateJavaScript:@"window.open('/#p=' + encodeURIComponent(location.hash.includes('demo') ? '' : '" SELFTEST "'), '_blank'); 1" completionHandler:nil];
+  });
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    for (NSWindow *w in self.wins) printf("WIN %s | %s\n", w.title.UTF8String, ((WKWebView *)w.contentView).URL.absoluteString.UTF8String);
+    [self.wins.lastObject performClose:nil];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ printf("after close: %lu windows\n", (unsigned long)self.wins.count); fflush(stdout); exit(0); });
+  });
+#endif
+  [self load:[self newWindowWithConfig:nil] url:nil];
+  [NSApp activateIgnoringOtherApps:YES];
+}
+
+// File ▸ New Window (⌘N): opens the project picker in a new window
+- (void)newWindow:(id)s { [self load:[self newWindowWithConfig:nil] url:[NSURL URLWithString:[kURL stringByAppendingString:@"#pick"]]]; }
+
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)a hasVisibleWindows:(BOOL)v {
-  [self.window makeKeyAndOrderFront:nil];
+  if (!v) [self.wins.firstObject makeKeyAndOrderFront:nil];
   return YES;
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)a { return NO; }
 
-// keep the window title in sync with the page (<title> shows the project)
-- (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)nav {
-  if (w.title.length) self.window.title = w.title;
-  [w addObserver:self forKeyPath:@"title" options:0 context:nil];
+// closing: extra windows go away for good; the last one is only hidden so the Dock icon brings it back
+- (void)windowWillClose:(NSNotification *)n {
+  NSWindow *win = n.object;
+  if (self.wins.count <= 1) return;
+  WKWebView *web = (WKWebView *)win.contentView;
+  if ([web isKindOfClass:[WKWebView class]]) { [web removeObserver:self forKeyPath:@"title"]; [web stopLoading]; web.UIDelegate = nil; web.navigationDelegate = nil; }
+  dispatch_async(dispatch_get_main_queue(), ^{ [self.wins removeObject:win]; });
 }
+
+// keep each window's title in sync with its page (<title> shows the project)
 - (void)observeValueForKeyPath:(NSString *)k ofObject:(id)o change:(NSDictionary *)c context:(void *)ctx {
-  if (self.web.title.length) self.window.title = self.web.title;
+  WKWebView *w = o;
+  if (w.title.length) w.window.title = w.title;
 }
 - (void)webView:(WKWebView *)w didFailProvisionalNavigation:(WKNavigation *)nav withError:(NSError *)e {
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self loadApp]; });
+  if (e.code == NSURLErrorCancelled) return;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self load:w url:nil]; });
 }
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)w { [w reload]; }
 
@@ -127,9 +165,11 @@ static NSString *L(NSString *en, NSString *ko) { return kKo ? ko : en; }
 }
 - (void)download:(WKDownload *)d didFailWithError:(NSError *)e resumeData:(NSData *)rd { NSLog(@"download failed: %@", e); }
 
-// links that leave the app (window.open, target=_blank, external hosts) → default browser
+// window.open / target=_blank: the app's own pages open in a new app window, anything else in the default browser
 - (WKWebView *)webView:(WKWebView *)w createWebViewWithConfiguration:(WKWebViewConfiguration *)c forNavigationAction:(WKNavigationAction *)a windowFeatures:(WKWindowFeatures *)f {
-  if (a.request.URL) [[NSWorkspace sharedWorkspace] openURL:a.request.URL];
+  NSURL *u = a.request.URL;
+  if (u && [u.host isEqualToString:@"127.0.0.1"] && ![u.path hasPrefix:@"/api/"]) return [self newWindowWithConfig:c];
+  if (u) [[NSWorkspace sharedWorkspace] openURL:u];
   return nil;
 }
 - (void)webView:(WKWebView *)w decidePolicyForNavigationAction:(WKNavigationAction *)a decisionHandler:(void (^)(WKNavigationActionPolicy))h {
@@ -145,7 +185,7 @@ static NSString *L(NSString *en, NSString *ko) { return kKo ? ko : en; }
   NSOpenPanel *op = [NSOpenPanel openPanel];
   op.allowsMultipleSelection = p.allowsMultipleSelection;
   op.canChooseDirectories = NO;
-  [op beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r) { h(r == NSModalResponseOK ? op.URLs : nil); }];
+  [op beginSheetModalForWindow:w.window completionHandler:^(NSModalResponse r) { h(r == NSModalResponseOK ? op.URLs : nil); }];
 }
 
 // JS dialogs
@@ -170,7 +210,7 @@ static NSString *L(NSString *en, NSString *ko) { return kKo ? ko : en; }
 - (void)restartServer:(id)s {
   NSTask *t = [NSTask new]; t.launchPath = @"/usr/bin/pkill"; t.arguments = @[@"-f", @"node server.js"]; [t launch]; [t waitUntilExit];
   usleep(500000);
-  [self loadApp];
+  for (NSWindow *win in self.wins) [self load:(WKWebView *)win.contentView url:nil];
 }
 
 - (void)buildMenu {
@@ -184,6 +224,13 @@ static NSString *L(NSString *en, NSString *ko) { return kKo ? ko : en; }
   [app addItemWithTitle:L(@"Hide LaTeX Studio", @"LaTeX Studio 가리기") action:@selector(hide:) keyEquivalent:@"h"];
   [app addItemWithTitle:L(@"Quit LaTeX Studio", @"LaTeX Studio 종료") action:@selector(terminate:) keyEquivalent:@"q"];
   appItem.submenu = app;
+
+  NSMenuItem *fileItem = [NSMenuItem new]; [bar addItem:fileItem];
+  NSMenu *file = [[NSMenu alloc] initWithTitle:L(@"File", @"파일")];
+  [file addItemWithTitle:L(@"New Window", @"새 창") action:@selector(newWindow:) keyEquivalent:@"n"];
+  [file addItem:[NSMenuItem separatorItem]];
+  [file addItemWithTitle:L(@"Close Window", @"창 닫기") action:@selector(performClose:) keyEquivalent:@"w"];
+  fileItem.submenu = file;
 
   NSMenuItem *editItem = [NSMenuItem new]; [bar addItem:editItem];
   NSMenu *edit = [[NSMenu alloc] initWithTitle:L(@"Edit", @"편집")];
@@ -210,7 +257,6 @@ static NSString *L(NSString *en, NSString *ko) { return kKo ? ko : en; }
 
   NSMenuItem *winItem = [NSMenuItem new]; [bar addItem:winItem];
   NSMenu *win = [[NSMenu alloc] initWithTitle:L(@"Window", @"윈도우")];
-  [win addItemWithTitle:L(@"Close", @"닫기") action:@selector(performClose:) keyEquivalent:@"w"];
   [win addItemWithTitle:L(@"Minimize", @"최소화") action:@selector(performMiniaturize:) keyEquivalent:@"m"];
   winItem.submenu = win;
   NSApp.windowsMenu = win;

@@ -145,7 +145,12 @@ function rt(proj) {
     broadcast(r, { type: 'fs', event: ev, file: rel });
   });
   projects.set(proj, r);
-  { const c = latestConv(proj); if (c && !c.closed) makeLive(r, sessFrom(r, c)); }
+  // bring back every session that was still open (not ✕-closed) when the server last stopped, so their edit marks and
+  // cursors survive a restart; convs saved before the `live` flag existed count if they were active in the last day
+  { const day = Date.now() - 864e5, list = listConvs(proj);
+    const open = list.map(x => readConv(proj, x.id)).filter(c => c && !c.closed && (c.live || Date.parse(c.updated || 0) > day));
+    if (!open.length && list[0]) { const c = readConv(proj, list[0].id); if (c && !c.closed) open.push(c); }
+    for (const c of open.reverse()) makeLive(r, sessFrom(r, c)); }
   checkpoint(proj, tr('Project opened', '프로젝트 열기'), { kind: 'open' }).catch(() => {});   // baseline version // reopen → the last conversation shows in the session list
   ensureGitExclude(proj);
   return r;
@@ -421,7 +426,7 @@ function makeLive(r, s) {
   if (s.live) return;
   delete s.conv.closed;
   if (s.conv.color == null || [...r.sess.values()].some(x => x !== s && x.live && x.conv.color === s.conv.color)) s.conv.color = freeColor(r, s);
-  s.live = true;
+  s.live = true; s.conv.live = true;
 }
 const clip = (v, n = 60000) => typeof v === 'string' && v.length > n ? v.slice(0, n) : v;
 function sessSummary(s) {
@@ -939,7 +944,7 @@ app.post('/api/claude/stop', wrap(async (req, res) => {
 app.post('/api/claude/dismiss', wrap(async (req, res) => {
   const [r, s] = sessReq(req);
   if (s.child) return res.status(409).json({ error: tr('The session is still working', '세션이 아직 작업 중입니다') });
-  s.live = false; s.conv.closed = true; s.edits = []; s.changed = []; saveConv(s); broadcastSessions(r);
+  s.live = false; s.conv.closed = true; delete s.conv.live; s.edits = []; s.changed = []; saveConv(s); broadcastSessions(r);
   res.json({ ok: true });
 }));
 app.post('/api/claude/rename', wrap(async (req, res) => {

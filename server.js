@@ -437,7 +437,7 @@ function listConvs(proj) {
 }
 function latestConv(proj) { const l = listConvs(proj)[0]; return l ? readConv(proj, l.id) : null; }
 function saveConv(s) {
-  s.conv.updated = new Date().toISOString(); s.conv.session = s.session; s.conv.lastEdits = s.edits;
+  s.conv.updated = new Date().toISOString(); s.conv.session = s.session; s.conv.lastEdits = s.edits; s.conv.queue = s.queue;
   fs.mkdirSync(path.dirname(s.file), { recursive: true });
   fs.writeFile(s.file, JSON.stringify(s.conv), () => {});
 }
@@ -448,7 +448,7 @@ function freeColor(r, except) {
   return Math.floor(Math.random() * SESS_COLORS);
 }
 function sessFrom(r, conv) {
-  const s = { conv, file: convFile(r.proj, conv.id), session: conv.session || null, child: null, snapshot: null, edits: conv.lastEdits || [], changed: [], activity: null, live: false, concurrent: false, thinkT: null };
+  const s = { conv, file: convFile(r.proj, conv.id), session: conv.session || null, child: null, snapshot: null, edits: conv.lastEdits || [], queue: conv.queue || [], paused: !!conv.queue?.length, changed: [], activity: null, live: false, concurrent: false, thinkT: null };
   r.sess.set(conv.id, s); return s;
 }
 function sessOf(r, id) { return r.sess.get(id) || (validId(id) && (c => c && sessFrom(r, c))(readConv(r.proj, id))) || null; }
@@ -460,7 +460,8 @@ function makeLive(r, s) {
 }
 const clip = (v, n = 60000) => typeof v === 'string' && v.length > n ? v.slice(0, n) : v;
 function sessSummary(s) {
-  return { id: s.conv.id, title: s.conv.title, color: s.conv.color, running: !!s.child, activity: s.activity, updated: s.conv.updated, changed: s.changed,
+  return { id: s.conv.id, title: s.conv.title, color: s.conv.color, running: !!s.child, activity: s.activity, updated: s.conv.updated, changed: s.changed, paused: !!s.paused,
+    queue: s.queue.map(q => ({ id: q.qid, prompt: clip(q.prompt, 400), images: (q.images || []).length })),
     edits: s.edits.filter(e => !e.failed && !e.undone).map(e => ({ i: e.i, tool: e.tool, file: e.file, old: clip(e.old), new: clip(e.new) })) };
 }
 function broadcastSessions(r) {
@@ -530,11 +531,18 @@ function nameSession(r, s, prompt) {
 }
 
 async function startChat(r, ws, msg) {
-  const fail = text => ws.readyState === 1 && ws.send(JSON.stringify({ type: 'claude', conv: msg.conv || null, nonce: msg.nonce, kind: 'error', text }));
+  const fail = text => { const m = { type: 'claude', conv: msg.conv || null, nonce: msg.nonce, kind: 'error', text }; if (ws?.readyState === 1) ws.send(JSON.stringify(m)); else broadcast(r, m); };
   let s = msg.conv ? sessOf(r, msg.conv) : null;
   if (!SETTINGS.claudeConfirmed) return fail(tr('Check your Claude account in the right pane first.', '먼저 오른쪽 패널에서 Claude 계정을 확인하세요.'));
   if (msg.conv && !s) return fail(tr('Chat not found.', '대화를 찾을 수 없습니다.'));
-  if (s?.child || s?.starting) return fail(tr('This session is still working. Open another session or start a new chat.', '이 세션은 아직 작업 중입니다. 다른 세션을 열거나 새 대화를 시작하세요.'));
+  // busy → queue it (runs when the current turn ends); "now" puts it first and interrupts the current turn
+  if (s?.child || s?.starting) {
+    const item = { qid: crypto.randomBytes(4).toString('hex'), prompt: String(msg.prompt || ''), context: msg.context, images: msg.images, model: msg.model, effort: msg.effort };
+    if (msg.now) s.queue.unshift(item); else s.queue.push(item);
+    saveConv(s); broadcastSessions(r);
+    if (msg.now) interruptFor(s);
+    return;
+  }
   if (!s) { s = sessFrom(r, { id: Date.now().toString(36) + crypto.randomBytes(3).toString('hex'), proj: r.proj, title: roughTitle(msg.prompt), autoTitle: true, created: new Date().toISOString(), events: [] }); nameSession(r, s, msg.prompt); }
   s.starting = true;
   makeLive(r, s);
@@ -544,7 +552,7 @@ async function startChat(r, ws, msg) {
   for (const o of r.sess.values()) if (o !== s && o.child) { o.concurrent = true; s.concurrent = true; }
   const imgs = (Array.isArray(msg.images) ? msg.images : []).filter(validImg).slice(0, 10)
     .map(f => ({ f, abs: path.join(chatDir(r.proj), 'img', f) })).filter(x => fs.existsSync(x.abs));
-  let prompt = editorContext(msg.context) + msg.prompt;
+  let prompt = (msg.interrupted ? '[I interrupted your previous reply to send this message right away.]\n\n' : '') + editorContext(msg.context) + msg.prompt;
   if (imgs.length) prompt += `\n\n[The user attached ${imgs.length} image(s), shown above. Files on disk (copy into the project, e.g. figures/, if asked to use one in the paper): ${imgs.map(x => x.abs).join(', ')}]`;
   const others = [...r.sess.values()].filter(o => o !== s && o.child);
   if (others.length) prompt += `\n\n[Note: ${others.length} other Claude session(s) are editing this project at the same time (${others.map(o => `"${o.conv.title.slice(0, 40)}"`).join(', ')}). Re-read a file right before editing it and keep edits local, so you don't overwrite their changes.]`;
@@ -557,7 +565,7 @@ async function startChat(r, ws, msg) {
     '--append-system-prompt', sys, '--add-dir', CLAUDE_STORE];
   modelArgs(args, msg);
   if (s.session) args.push('--resume', s.session);
-  s.lastPrompt = msg.prompt;
+  s.lastPrompt = msg.prompt; s.paused = false;
   chatEmit(r, s, { kind: 'start', prompt: msg.prompt, nonce: msg.nonce, color: s.conv.color, images: imgs.length ? imgs.map(x => x.f) : undefined,
     sent: { text: prompt, args: args.filter(a => a !== sys).map(a => a === '--append-system-prompt' ? '--append-system-prompt <CHAT_SYS>' : a), images: imgs.length } });
   saveConv(s); broadcastSessions(r);
@@ -586,11 +594,23 @@ async function startChat(r, ws, msg) {
       s.changed = await changedFiles(r, s);
       if (code && /No conversation found/i.test(err)) { s.session = null; err += tr('\n(The previous Claude session was not found; the next message starts a fresh one.)', '\n(이전 세션을 찾을 수 없어 다음 메시지부터 새 세션으로 이어집니다.)'); }
       if (s.changed.length) checkpoint(r.proj, `Claude · ${s.conv.title}`, { kind: 'claude', conv: s.conv.id, prompt: String(s.lastPrompt || '').slice(0, 300), files: s.changed }).catch(() => {});
-      chatEmit(r, s, { kind: 'done', code, err: code ? err.slice(-2000) : undefined, changed: s.changed });
+      const stopped = !!(s.interrupting || s.userStopped);
+      chatEmit(r, s, { kind: 'done', code: stopped ? 0 : code, err: code && !stopped ? err.slice(-2000) : undefined, changed: s.changed, stopped: stopped ? (s.interrupting ? 'interrupt' : 'stop') : undefined });
       saveConv(s); broadcastSessions(r);
       if (s.changed.some(f => /\.(tex|bib|sty|cls|bst)$/.test(f)) && (await readCfg(r.proj)).autoCompile) compile(r);
+      // next queued message: sent automatically unless the user pressed Stop (then the queue waits for "send now")
+      const interrupted = s.interrupting; s.interrupting = false;
+      if (s.userStopped && !interrupted) { s.userStopped = false; if (s.queue.length) { s.paused = true; broadcastSessions(r); } return; }
+      s.userStopped = false;
+      if (s.queue.length) drainQueue(r, s, interrupted);
     },
   });
+}
+function interruptFor(s) { if (s.child) { s.interrupting = true; s.child.kill('SIGTERM'); } }
+function drainQueue(r, s, interrupted = false) {
+  const next = s.queue.shift(); if (!next) return;
+  s.paused = false; saveConv(s);
+  startChat(r, null, { ...next, conv: s.conv.id, interrupted, nonce: undefined }).catch(e => console.error('chat', e));
 }
 function trimInput(input = {}) {
   const o = {};
@@ -1002,8 +1022,22 @@ app.post('/api/claude/undo', wrap(async (req, res) => {
 }));
 app.post('/api/claude/stop', wrap(async (req, res) => {
   const r = rt(projOf(req));
-  if (req.body.id) r.sess.get(req.body.id)?.child?.kill('SIGTERM');
+  if (req.body.id) { const s = r.sess.get(req.body.id); if (s?.child) { s.userStopped = true; s.child.kill('SIGTERM'); } }
   else { for (const s of r.sess.values()) s.child?.kill('SIGTERM'); for (const c of r.inline.values()) c.kill('SIGTERM'); }
+  res.json({ ok: true });
+}));
+// queued message: "now" (interrupt the current turn, or start it if idle) or "remove"
+app.post('/api/claude/queue', wrap(async (req, res) => {
+  const [r, s] = sessReq(req);
+  const i = s.queue.findIndex(q => q.qid === req.body.qid);
+  if (i < 0) return res.status(404).json({ error: tr('That message is no longer queued.', '이미 대기열에 없는 메시지입니다.') });
+  const [item] = s.queue.splice(i, 1);
+  if (req.body.action === 'now') {
+    s.queue.unshift(item);
+    if (s.child) interruptFor(s); else if (!s.starting) drainQueue(r, s);
+  }
+  if (!s.queue.length) s.paused = false;
+  saveConv(s); broadcastSessions(r);
   res.json({ ok: true });
 }));
 app.post('/api/claude/dismiss', wrap(async (req, res) => {

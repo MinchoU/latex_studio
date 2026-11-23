@@ -5,6 +5,18 @@ export const getLang = () => LANG;
 export const setLang = l => { LANG = l === 'ko' ? 'ko' : 'en'; document.documentElement.lang = LANG; };
 export const LOCALE = () => LANG === 'ko' ? 'ko-KR' : 'en-US';
 export const EN = {
+ "대기열에 추가 ↵": "Queue ↵",
+ "지금 작업이 끝나면 이어서 보냅니다": "Sent as soon as the current turn finishes",
+ "중단하고 다음 메시지를 바로 보냄": "Interrupted to send the next message",
+ "중지됨": "Stopped",
+ "대기 중인 메시지 · 중지해서 멈춰 있음": "Queued · paused because you pressed Stop",
+ "대기 중인 메시지 · 지금 작업이 끝나면 차례로 보냄": "Queued · sent in order when the current turn ends",
+ "지금 작업을 중단하고 이 메시지를 바로 보냅니다": "Interrupt the current turn and send this now",
+ "바로 보냅니다": "Send it now",
+ "지금 보내기": "Send now",
+ "대기열에서 빼기": "Remove from queue (puts it back in the input if empty)",
+ "지금 작업을 중단하고 바로 보냅니다 (⌘↵)": "Interrupt the current turn and send right away (⌘↵)",
+ "지금 보내기 ⌘↵": "Send now ⌘↵",
  "(새로 만들기)": "(create)",
  "지침 (매 요청에 포함)": "Instructions (sent with every request)",
  "이 논문": "This paper",

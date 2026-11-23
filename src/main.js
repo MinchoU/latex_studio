@@ -1041,7 +1041,6 @@ let curMsg = null, curText = '';
 async function sendChat(text, opts = {}) {
   text = text.trim();
   if (!S.proj || (!text && !CI.length)) return;
-  if (viewedRunning()) { toast(_t("이 세션은 아직 작업 중입니다. ＋ 새 대화로 다른 세션을 동시에 돌릴 수 있어요."), 4000); return; }
   if (CI.some(x => !x.f)) { $('#chatStatus').textContent = _t("이미지 업로드 중…"); await Promise.all(CI.map(x => x.p)); }
   const images = CI.filter(x => x.f).map(x => x.f);
   if (!text) text = _t("첨부한 이미지를 봐줘.");
@@ -1056,16 +1055,17 @@ async function sendChat(text, opts = {}) {
   if (att.length) context.notes = att.map(strip);
   const nonce = Math.random().toString(36).slice(2);
   if (!S.convId) S.pendingNonce = nonce;
-  S.ws.send(JSON.stringify({ type: 'chat', conv: S.convId || null, nonce, prompt: text, context, images, model: aiModel('chat') || undefined, effort: aiEffort('chat') }));
+  S.ws.send(JSON.stringify({ type: 'chat', conv: S.convId || null, nonce, prompt: text, context, images, model: aiModel('chat') || undefined, effort: aiEffort('chat'), now: !!opts.now }));
   $('#chatInput').value = '';
   for (const x of CI.splice(0)) URL.revokeObjectURL(x.url);
   renderImages();
   $('.hint')?.remove();
 }
 $('#sendBtn').onclick = () => sendChat($('#chatInput').value);
+$('#sendNowBtn').onclick = () => sendChat($('#chatInput').value, { now: true });
 $('#chatInput').addEventListener('input', () => { clearTimeout(renderChips.t); renderChips.t = setTimeout(renderChips, 150); });
 $('#chatInput').addEventListener('keydown', e => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat(e.target.value); }
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat(e.target.value, { now: (e.metaKey || e.ctrlKey) && viewedRunning() }); }
 });
 $('#stopBtn').onclick = () => S.convId && api('POST', '/api/claude/stop', { p: S.proj, id: S.convId });
 $('#newChatBtn').onclick = () => { renderConv(null, true); $('#chatInput').focus(); };
@@ -1237,6 +1237,7 @@ function onClaude(m, replay = false, undoable = true) {
     $('#messages').querySelectorAll('.think.live').forEach(t => { t.classList.remove('live'); t.textContent = '💭 ' + _t("생각 중단됨"); }); S.thinkEl = null;
     curMsg?.classList.remove('typing'); curMsg = null;
     if (m.code && m.err) addEl('err-msg', esc(m.err));
+    if (m.stopped) addEl('stop-note', m.stopped === 'interrupt' ? '⏭ ' + _t('중단하고 다음 메시지를 바로 보냄') : '⏹ ' + _t('중지됨'));
     if (m.changed?.length) {
       $('#messages').querySelectorAll('.done-row button').forEach(b => b.remove()); // only the latest turn has a snapshot
       const row = addEl('done-row', `<span>${_t("변경: ")}${m.changed.map(esc).join(', ')}</span>${undoable ? `<button class="small ghost">↶ ${_t("이번 변경 되돌리기")}</button>` : ''}`);
@@ -1249,7 +1250,10 @@ function onClaude(m, replay = false, undoable = true) {
   } else if (m.kind === 'error') toast(m.text);
 }
 function setChatBusy(b) {
-  $('#stopBtn').classList.toggle('hidden', !b); $('#sendBtn').disabled = b;
+  $('#stopBtn').classList.toggle('hidden', !b); $('#sendNowBtn').classList.toggle('hidden', !b);
+  $('#sendBtn').textContent = b ? _t('대기열에 추가 ↵') : _t('보내기 ↵');
+  $('#sendBtn').title = b ? _t('지금 작업이 끝나면 이어서 보냅니다') : '';
+  renderQueue();
   const n = [...S.sessions.values()].filter(x => x.running).length;
   $('#claudeBtn').textContent = n ? `✦ Claude … ${n > 1 ? n : ''}`.trim() : '✦ Claude';
   if (b) $('#chatStatus').textContent = _t("작업 중…");
@@ -1263,6 +1267,21 @@ function setChatBusy(b) {
 const SESS_PALETTE = ['#e8590c', '#1c7ed6', '#2f9e44', '#ae3ec9', '#f08c00', '#0c8599', '#d6336c', '#5f3dc4'];
 const sessColor = i => SESS_PALETTE[((i ?? 0) % SESS_PALETTE.length + SESS_PALETTE.length) % SESS_PALETTE.length];
 const anyRunning = () => [...S.sessions.values()].some(x => x.running);
+// messages typed while the session is busy wait in a server-side queue (shown above the input); "send now" interrupts
+function renderQueue() {
+  const x = S.convId && S.sessions.get(S.convId), el = $('#chatQueue');
+  const qs = x?.queue || [];
+  el.classList.toggle('hidden', !qs.length);
+  el.innerHTML = qs.length ? `<div class="cq-head">${x.paused ? _t('대기 중인 메시지 · 중지해서 멈춰 있음') : _t('대기 중인 메시지 · 지금 작업이 끝나면 차례로 보냄')}</div>` + qs.map((m, i) =>
+    `<div class="cq-row" data-q="${esc(m.id)}"><span class="cq-n">${i + 1}</span><span class="cq-t" title="${esc(m.prompt)}">${esc(m.prompt)}${m.images ? ` 🖼×${m.images}` : ''}</span>
+      <button class="claude small" data-qa="now" title="${x.running ? _t('지금 작업을 중단하고 이 메시지를 바로 보냅니다') : _t('바로 보냅니다')}">${_t('지금 보내기')}</button><button class="icon" data-qa="remove" title="${_t('대기열에서 빼기')}">✕</button></div>`).join('') : '';
+}
+$('#chatQueue').addEventListener('click', e => {
+  const b = e.target.closest('[data-qa]'); if (!b) return;
+  const qid = b.closest('[data-q]').dataset.q;
+  if (b.dataset.qa === 'remove') { const m = S.sessions.get(S.convId)?.queue.find(m => m.id === qid); if (m && !$('#chatInput').value.trim()) $('#chatInput').value = m.prompt; }
+  api('POST', '/api/claude/queue', { p: S.proj, id: S.convId, qid, action: b.dataset.qa }).catch(err => toast(err.message));
+});
 const viewedRunning = () => !!(S.convId && S.sessions.get(S.convId)?.running);
 const sessLetter = i => 'ABCDEFGH'[((i ?? 0) % 8 + 8) % 8];
 const shortTitle = (t, n = 16) => { t = (t || _t("대화")).replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; };

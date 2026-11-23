@@ -2,6 +2,7 @@ import { EditorView, keymap, Decoration, WidgetType } from '@codemirror/view';
 import { EditorState, Compartment, StateEffect, StateField, Annotation } from '@codemirror/state';
 import { basicSetup } from 'codemirror';
 import { indentWithTab } from '@codemirror/commands';
+import { acceptCompletion } from '@codemirror/autocomplete';
 import { setDiagnostics, lintGutter } from '@codemirror/lint';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { latex } from 'codemirror-lang-latex';
@@ -81,6 +82,7 @@ const editorKeys = keymap.of([
   { key: 'Mod-k', preventDefault: true, run: () => { openInline(); return true; } },
   { key: 'Mod-.', preventDefault: true, run: () => { syncForward(); return true; } },
   { key: 'Mod-j', preventDefault: true, run: () => { toggleChat(); return true; } },
+  { key: 'Tab', run: acceptCompletion },   // Tab accepts the open completion (like Overleaf); otherwise it indents
   indentWithTab,
 ]);
 function makeState(file, text) {

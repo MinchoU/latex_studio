@@ -108,8 +108,27 @@ static NSString *L(NSString *en, NSString *ko) { return kKo ? ko : en; }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ printf("after close: %lu windows\n", (unsigned long)self.wins.count); fflush(stdout); exit(0); });
   });
 #endif
-  [self load:[self newWindowWithConfig:nil] url:nil];
+  // reopen the windows that were open at last quit (project URL + frame), back to front
+  NSArray *saved = [[NSUserDefaults standardUserDefaults] arrayForKey:@"OpenWindows"];
+  for (NSDictionary *d in saved) {
+    if (![d isKindOfClass:[NSDictionary class]] || ![d[@"url"] hasPrefix:kURL]) continue;
+    WKWebView *web = [self newWindowWithConfig:nil];
+    if (d[@"frame"]) [web.window setFrame:NSRectFromString(d[@"frame"]) display:YES];
+    [self load:web url:[NSURL URLWithString:d[@"url"]]];
+  }
+  if (!self.wins.count) [self load:[self newWindowWithConfig:nil] url:nil];
   [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (void)applicationWillTerminate:(NSNotification *)n {
+  NSMutableArray *out = [NSMutableArray new];
+  for (NSWindow *w in [NSApp.orderedWindows reverseObjectEnumerator]) {   // back to front, so the front window is restored last (on top)
+    if (![self.wins containsObject:w] || !w.isVisible) continue;
+    NSURL *u = ((WKWebView *)w.contentView).URL;
+    if (u && [u.absoluteString hasPrefix:kURL]) [out addObject:@{ @"url": u.absoluteString, @"frame": NSStringFromRect(w.frame) }];
+  }
+  [[NSUserDefaults standardUserDefaults] setObject:out forKey:@"OpenWindows"];
+  [[NSUserDefaults standardUserDefaults] synchronize];
 }
 
 // File ▸ New Window (⌘N): opens the project picker in a new window

@@ -404,6 +404,10 @@ async function renderPage(el) {
   if (doc !== P.doc) return;
   // transparent, selectable text on top of the canvas (drag-select, ⌘C, ⌘F)
   const tl = document.createElement('div'); tl.className = 'textLayer';
+  // pdf.js sizes each span by measuring 'sans-serif' on a canvas. WebKit resolves the DOM's generic 'sans-serif' by the
+  // element's lang, so with <html lang="ko"> it picked a narrower Korean font and spans came out ~6% short (the last word
+  // on a line could not be selected). Pin the layer to a Latin lang so DOM and canvas use the same font.
+  tl.lang = 'en';
   el.style.setProperty('--total-scale-factor', scale);
   const al = document.createElement('div'); al.className = 'annoLayer';
   el.replaceChildren(canvas, al, tl, ...[...el.querySelectorAll('.sync-mark')]);

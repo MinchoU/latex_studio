@@ -1267,6 +1267,7 @@ const viewedRunning = () => !!(S.convId && S.sessions.get(S.convId)?.running);
 const sessLetter = i => 'ABCDEFGH'[((i ?? 0) % 8 + 8) % 8];
 const shortTitle = (t, n = 16) => { t = (t || _t("대화")).replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
 function onSessions(list) {
+  clearTimeout(CD.rt); CD.rt = setTimeout(loadClaudeDocs, 1500);   // Claude may have written its memory / instructions
   const prev = S.sessions;
   S.sessions = new Map(list.map(x => [x.id, x]));
   if (S.convId === undefined) { // first load: reopen the last viewed session (or the most recent live one)
@@ -1571,13 +1572,13 @@ addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#diffPane').cla
 let SYS_CACHE = null;
 async function showPrompt(m) {
   const el = $('#promptView');
-  SYS_CACHE ??= await api('GET', '/api/claude/system').then(r => r.system).catch(() => _t("(불러오지 못함)"));
+  SYS_CACHE = await api('GET', '/api/claude/system?' + q()).then(r => r.system).catch(() => _t("(불러오지 못함)"));
   const args = (m.sent.args || []).map(a => /\s/.test(a) ? JSON.stringify(a) : a).join(' ');
   el.innerHTML = `<div class="pv-box"><div class="dp-head"><b>${_t("보낸 프롬프트")}</b><span class="muted small">${m.t ? esc(new Date(m.t).toLocaleString(LOCALE())) : ''}</span><span class="spacer"></span><button class="ghost small" data-copy>${_t("복사")}</button><button class="icon" data-x title="${_t("닫기 (Esc)")}">✕</button></div>
     <div class="pv-body">
       <div class="pv-sec"><div class="pv-h">${_t("명령")}</div><pre>claude ${esc(args)}</pre></div>
       <div class="pv-sec"><div class="pv-h">${_t("사용자 메시지 (편집기 맥락 포함)")}${m.sent.images ? ' · ' + _t("이미지 {n}장", { n: m.sent.images }) : ''}</div><pre>${esc(m.sent.text)}</pre></div>
-      <div class="pv-sec"><div class="pv-h">${_t("추가 시스템 프롬프트 (--append-system-prompt, 모든 세션 공통)")}</div><pre>${esc(SYS_CACHE)}</pre></div>
+      <div class="pv-sec"><div class="pv-h">${_t("추가 시스템 프롬프트 (--append-system-prompt, 지금 기준)")}</div><pre>${esc(SYS_CACHE)}</pre></div>
       <div class="muted small">${_t("이 위에 Claude Code 기본 시스템 프롬프트와 프로젝트의 CLAUDE.md가 함께 들어갑니다.")}${(m.sent.args || []).includes('--resume') ? ' ' + _t("--resume이라 이전 대화 내용도 이어집니다.") : ''}</div>
     </div></div>`;
   el.classList.remove('hidden');
@@ -1915,7 +1916,11 @@ $('#openPathBtn').onclick = e => modalAct(e.currentTarget, _t("여는 중…"), 
 // ------------------------------------------------------------------ in-app viewer for images / PDF figures
 const IMG_RE = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i;
 const VW = { name: null, task: null };
-function hideViewer() { $('#viewer').classList.add('hidden'); VW.task?.destroy(); VW.task = null; VW.name = null; }
+const CD = { items: [], repo: [], key: null, saved: '', t: null, delArm: null };   // Claude doc editor state (see below)
+function hideViewer() {
+  if (CD.key) { cdSave(); CD.key = null; renderClaudeDocs(); }
+  const el = $('#viewer'); el.classList.add('hidden'); el.classList.remove('cd-edit'); VW.task?.destroy(); VW.task = null; VW.name = null;
+}
 async function showViewer(name) {
   hideViewer(); VW.name = name;
   const el = $('#viewer'); el.classList.remove('hidden');
@@ -1951,7 +1956,67 @@ async function showViewer(name) {
     body.innerHTML = `<div class="empty">${_t('미리보기를 지원하지 않는 파일입니다. 기본 앱으로 열 수 있습니다.')}</div>`;
   }
 }
-addEventListener('keydown', e => { if (e.key === 'Escape' && VW.name && !document.querySelector('.modal:not(.hidden)')) hideViewer(); });
+addEventListener('keydown', e => { if (e.key === 'Escape' && (VW.name || CD.key) && !document.querySelector('.modal:not(.hidden)')) hideViewer(); });
+
+// ------------------------------------------------------------------ Claude instructions & memory (bottom-left)
+// Files live outside the paper folder (~/.latex-studio/claude/…, and Claude Code's own memory dir), so they never get
+// committed. "This paper" + "All papers" are appended to every chat's system prompt; memory is Claude Code's auto memory.
+const cdPane = $('#cdPane');
+if (LS.get('cdCollapsed', false)) cdPane.classList.add('collapsed');
+$('#cdHead').onclick = e => { if (e.target.closest('#cdRefresh')) return loadClaudeDocs(); cdPane.classList.toggle('collapsed'); LS.set('cdCollapsed', cdPane.classList.contains('collapsed')); };
+async function loadClaudeDocs() {
+  if (!S.proj) return;
+  try { const r = await api('GET', '/api/claude/docs?' + q()); CD.items = r.items; CD.repo = r.repo; } catch { return; }
+  renderClaudeDocs();
+}
+function renderClaudeDocs() {
+  const kb = n => n < 1024 ? n + ' B' : (n / 1024).toFixed(1) + ' KB';
+  const row = (it, label, ic) => `<div class="cd-row${it.exists ? '' : ' missing'}${CD.key === it.key ? ' active' : ''}" data-k="${esc(it.key)}" title="${esc(it.path)}"><span>${ic}</span><span class="nm">${esc(label)}${it.exists ? '' : ' ' + _t('(새로 만들기)')}</span>${it.exists ? `<span class="sz">${kb(it.size)}</span>` : ''}</div>`;
+  const by = k => CD.items.filter(x => x.kind === k);
+  let h = `<div class="cd-sec">${_t('지침 (매 요청에 포함)')}</div>`;
+  for (const it of by('paper')) h += row(it, _t('이 논문'), '📌');
+  for (const it of by('global')) h += row(it, _t('모든 논문 공통'), '🌐');
+  h += `<div class="cd-sec">${_t('Claude 메모리 (자동)')}</div>`;
+  const mem = by('memory');
+  h += mem.length ? mem.map(it => row(it, it.name, it.name === 'MEMORY.md' ? '🧠' : '·')).join('') : `<div class="cd-note">${_t('아직 없음. Claude가 대화 중에 스스로 기록합니다.')}</div>`;
+  if (CD.repo.length) h += `<div class="cd-note">${_t('논문 폴더 안에도 있음: {f}', { f: CD.repo.map(esc).join(', ') })}</div>`;
+  $('#cdList').innerHTML = h;
+}
+$('#cdList').onclick = e => { const r = e.target.closest('[data-k]'); if (r) openClaudeDoc(r.dataset.k); };
+async function cdSave() {
+  clearTimeout(CD.t); const ta = $('#viewer textarea'); if (!ta || !CD.key || ta.value === CD.saved) return;
+  const text = ta.value, key = CD.key;
+  try { await api('PUT', '/api/claude/doc', { p: S.proj, key, text }); if (CD.key === key) { CD.saved = text; $('#viewer .vw-info').textContent = _t('저장됨'); } loadClaudeDocs(); }
+  catch (err) { toast(_t('저장 실패: ') + err.message); }
+}
+async function openClaudeDoc(key) {
+  const it = CD.items.find(x => x.key === key); if (!it) return;
+  if (CD.key) await cdSave();
+  let r; try { r = await api('GET', '/api/claude/doc?' + q({ key })); } catch (err) { return toast(err.message); }
+  hideViewer(); CD.key = key; CD.saved = r.text; CD.delArm = null;
+  const el = $('#viewer'); el.classList.remove('hidden'); el.classList.add('cd-edit');
+  const title = it.kind === 'paper' ? _t('이 논문 · Claude 지침') : it.kind === 'global' ? _t('모든 논문 공통 · Claude 지침') : _t('Claude 메모리 · {f}', { f: it.name });
+  const tpl = it.kind === 'paper' ? _t('# 이 논문에 대한 지침\n\n- 학회/양식: \n- 페이지 제한: \n- 용어 통일: \n- 건드리지 말 파일: \n') : it.kind === 'global' ? _t('# 모든 논문 공통 지침\n\n- 답변 언어: 한국어\n- 문체: \n') : '';
+  el.innerHTML = `<div class="pane-head"><b>${esc(title)}</b><span class="spacer"></span><span class="muted small vw-info">${r.exists ? '' : _t('아직 없음 · 입력하면 만들어집니다')}</span>
+    ${r.exists && it.kind === 'memory' ? `<button class="ghost small" data-a="del">${_t('삭제')}</button>` : ''}<button class="ghost small" data-a="reveal">${_t('폴더에서 보기')}</button><button class="icon" data-a="close" title="${_t('닫기 (Esc)')}">✕</button></div>
+    <div class="cd-path" title="${esc(r.path)}">${esc(r.path)}</div><textarea spellcheck="false"></textarea>`;
+  const ta = el.querySelector('textarea'); ta.value = r.exists ? r.text : tpl;
+  ta.oninput = () => { el.querySelector('.vw-info').textContent = _t('편집 중…'); clearTimeout(CD.t); CD.t = setTimeout(cdSave, 700); };
+  ta.onkeydown = e => { if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); cdSave(); } };
+  if (!r.exists) { CD.saved = ta.value; }   // the template itself isn't saved until the user types
+  el.onclick = async e => {
+    const a = e.target.closest('[data-a]')?.dataset.a;
+    if (a === 'close') hideViewer();
+    else if (a === 'reveal') api('POST', '/api/claude/reveal', { p: S.proj, key }).catch(err => toast(err.message));
+    else if (a === 'del') {
+      const b = e.target.closest('[data-a]');
+      if (CD.delArm !== key) { CD.delArm = key; b.textContent = _t('삭제?'); b.classList.add('danger'); return; }
+      try { await api('DELETE', '/api/claude/doc', { p: S.proj, key }); } catch (err) { return toast(err.message); }
+      clearTimeout(CD.t); CD.key = null; hideViewer(); loadClaudeDocs();
+    }
+  };
+  renderClaudeDocs(); ta.focus();
+}
 
 // ------------------------------------------------------------------ folder browser (open a local folder)
 async function browse(dir) {
@@ -2087,7 +2152,7 @@ async function switchProject(p) {
   for (const x of CI.splice(0)) URL.revokeObjectURL(x.url); renderImages();
   await loadTree();
   connectWs();
-  loadNotes();
+  loadNotes(); loadClaudeDocs();
   const prev = LS.get('open.' + p, null);
   const toOpen = (prev?.files || []).filter(f => S.files.some(x => x.path === f));
   for (const f of toOpen) if (f !== prev.cur) await openFile(f);

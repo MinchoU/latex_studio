@@ -40,6 +40,13 @@
     <div id="newFileRow" class="hidden"><input id="newFileInput" placeholder="sections/intro.tex 또는 figs/"></div>
     <div id="fileList"></div>
     <div class="drop-hint">파일을 여기로 끌어다 놓으면 업로드</div>
+    <div id="cdPane">
+      <div class="pane-head" id="cdHead" title="논문 폴더 밖에 저장됩니다 (git에 올라가지 않음)">
+        <span><span class="cd-caret">▾</span> ✦ Claude 지침 · 메모리</span>
+        <span class="actions"><button id="cdRefresh" class="icon" title="새로고침">↻</button></span>
+      </div>
+      <div id="cdList"></div>
+    </div>
   </aside>
   <div class="splitter" data-col="tree"></div>
 

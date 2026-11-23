@@ -397,6 +397,36 @@ function editorContext(ctx = {}) {
 // ---------- chat sessions (several may run at once; each has a colour, a transcript and its own edit log) ----------
 function chatDir(proj) { return path.join(CHATS_DIR, crypto.createHash('sha1').update(proj).digest('hex').slice(0, 16)); }
 const convFile = (proj, id) => path.join(chatDir(proj), id + '.json');
+// ---------- Claude instructions & memory (kept OUTSIDE the paper folder, so they never end up in its git repo) ----------
+// ~/.latex-studio/claude/CLAUDE.md            all papers
+// ~/.latex-studio/claude/<hash>/CLAUDE.md     this paper
+// <claude config>/projects/<cwd-slug>/memory/  Claude Code's own auto memory for this paper (it reads/writes it itself)
+const CLAUDE_STORE = path.join(STATE_DIR, 'claude');
+const claudeHome = () => process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+const projHash = proj => crypto.createHash('sha1').update(proj).digest('hex').slice(0, 16);
+const paperDoc = proj => path.join(CLAUDE_STORE, projHash(proj), 'CLAUDE.md');
+const globalDoc = () => path.join(CLAUDE_STORE, 'CLAUDE.md');
+function memDir(proj) { let p = proj; try { p = fs.realpathSync(proj); } catch {} return path.join(claudeHome(), 'projects', p.replace(/[^A-Za-z0-9]/g, '-'), 'memory'); }
+const validMem = f => typeof f === 'string' && /^[\w.\-]{1,80}\.md$/.test(f) && !f.startsWith('.');
+function claudeDocPath(proj, key) {
+  if (key === 'paper') return paperDoc(proj);
+  if (key === 'global') return globalDoc();
+  if (typeof key === 'string' && key.startsWith('mem:') && validMem(key.slice(4))) return path.join(memDir(proj), key.slice(4));
+  return null;
+}
+const readText = f => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
+// system prompt for chat sessions: the base prompt + both instruction files (re-read on every turn, so edits apply immediately)
+function chatSystem(proj) {
+  const g = readText(globalDoc()).trim(), pp = readText(paperDoc(proj)).trim();
+  let sys = CHAT_SYS + `\n\nThe user's standing instructions for LaTeX Studio live outside the repository (never commit or copy them into it):
+- ${globalDoc()} (all papers)
+- ${paperDoc(proj)} (this paper)
+If the user asks you to remember a rule or preference for this paper (or for all papers), edit the matching file (create it if missing).`;
+  if (g) sys += `\n\n# Instructions for all papers (${globalDoc()})\n${g}`;
+  if (pp) sys += `\n\n# Instructions for this paper (${paperDoc(proj)})\n${pp}`;
+  return sys;
+}
+
 const validId = id => typeof id === 'string' && /^[a-z0-9]{6,32}$/.test(id);
 function readConv(proj, id) { try { return validId(id) ? JSON.parse(fs.readFileSync(convFile(proj, id), 'utf8')) : null; } catch { return null; } }
 function listConvs(proj) {
@@ -520,14 +550,16 @@ async function startChat(r, ws, msg) {
   if (others.length) prompt += `\n\n[Note: ${others.length} other Claude session(s) are editing this project at the same time (${others.map(o => `"${o.conv.title.slice(0, 40)}"`).join(', ')}). Re-read a file right before editing it and keep edits local, so you don't overwrite their changes.]`;
   const content = [...imgs.map(x => ({ type: 'image', source: { type: 'base64', media_type: IMG_MIME[path.extname(x.f).slice(1)], data: fs.readFileSync(x.abs).toString('base64') } })), { type: 'text', text: prompt }];
   const input = JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n';
+  fs.mkdirSync(path.dirname(paperDoc(r.proj)), { recursive: true });
+  const sys = chatSystem(r.proj);
   const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     ...(SETTINGS.permissionMode === 'bypassPermissions' ? ['--dangerously-skip-permissions'] : ['--permission-mode', 'acceptEdits']),
-    '--append-system-prompt', CHAT_SYS];
+    '--append-system-prompt', sys, '--add-dir', CLAUDE_STORE];
   modelArgs(args, msg);
   if (s.session) args.push('--resume', s.session);
   s.lastPrompt = msg.prompt;
   chatEmit(r, s, { kind: 'start', prompt: msg.prompt, nonce: msg.nonce, color: s.conv.color, images: imgs.length ? imgs.map(x => x.f) : undefined,
-    sent: { text: prompt, args: args.filter(a => a !== CHAT_SYS).map(a => a === '--append-system-prompt' ? '--append-system-prompt <CHAT_SYS>' : a), images: imgs.length } });
+    sent: { text: prompt, args: args.filter(a => a !== sys).map(a => a === '--append-system-prompt' ? '--append-system-prompt <CHAT_SYS>' : a), images: imgs.length } });
   saveConv(s); broadcastSessions(r);
   s.starting = false;
   s.child = spawnClaude(r, {
@@ -919,7 +951,40 @@ app.post('/api/versions/restore', wrap(async (req, res) => {
   res.json({ restored });
 }));
 app.post('/api/clientlog', express.text({ type: '*/*', limit: '16kb' }), (req, res) => { console.log(`[client ${new Date().toISOString()}] ${String(req.body).slice(0, 4000)}`); res.end(); });
-app.get('/api/claude/system', (req, res) => res.json({ system: CHAT_SYS }));
+app.get('/api/claude/system', (req, res) => { const p = allowedProject(req.query.p); res.json({ system: p ? chatSystem(p) : CHAT_SYS }); });
+app.get('/api/claude/docs', wrap(async (req, res) => {
+  const proj = projOf(req), md = memDir(proj);
+  const st = f => { try { const x = fs.statSync(f); return { exists: true, size: x.size, mtime: x.mtimeMs }; } catch { return { exists: false }; } };
+  let mem = []; try { mem = fs.readdirSync(md).filter(validMem); } catch {}
+  mem.sort((a, b) => (b === 'MEMORY.md') - (a === 'MEMORY.md') || a.localeCompare(b));
+  const repo = ['CLAUDE.md', 'CLAUDE.local.md', '.claude/CLAUDE.md'].filter(f => fs.existsSync(path.join(proj, f)));
+  res.json({ items: [
+    { key: 'paper', kind: 'paper', name: 'CLAUDE.md', path: paperDoc(proj), ...st(paperDoc(proj)) },
+    { key: 'global', kind: 'global', name: 'CLAUDE.md', path: globalDoc(), ...st(globalDoc()) },
+    ...mem.map(f => ({ key: 'mem:' + f, kind: 'memory', name: f, path: path.join(md, f), ...st(path.join(md, f)) })),
+  ], repo, memDir: md });
+}));
+app.get('/api/claude/doc', wrap(async (req, res) => {
+  const f = claudeDocPath(projOf(req), req.query.key); if (!f) throw new Error('bad key');
+  res.json({ text: readText(f), path: f, exists: fs.existsSync(f) });
+}));
+app.put('/api/claude/doc', express.json({ limit: '2mb' }), wrap(async (req, res) => {
+  const f = claudeDocPath(projOf(req), req.body.key); if (!f || typeof req.body.text !== 'string') throw new Error('bad request');
+  await fsp.mkdir(path.dirname(f), { recursive: true });
+  await fsp.writeFile(f, req.body.text);
+  res.json({ ok: true });
+}));
+app.post('/api/claude/reveal', wrap(async (req, res) => {
+  const f = claudeDocPath(projOf(req), req.body.key); if (!f) throw new Error('bad key');
+  const target = fs.existsSync(f) ? f : path.dirname(f);
+  await fsp.mkdir(path.dirname(f), { recursive: true });
+  const [cmd, args] = process.platform === 'darwin' ? ['open', fs.existsSync(f) ? ['-R', target] : [target]] : process.platform === 'win32' ? ['explorer', [`/select,${target}`]] : ['xdg-open', [path.dirname(f)]];
+  spawn(cmd, args, { detached: true, stdio: 'ignore' }).unref(); res.json({ ok: true });
+}));
+app.delete('/api/claude/doc', express.json(), wrap(async (req, res) => {
+  const key = req.body.key, f = claudeDocPath(projOf(req), key); if (!f) throw new Error('bad key');
+  await fsp.rm(f, { force: true }); res.json({ ok: true });
+}));
 app.post('/api/git/pull', wrap(async (req, res) => {
   const r2 = await run('git', ['pull', '--rebase', '--autostash'], { cwd: projOf(req) });
   res.json({ ok: r2.code === 0, log: r2.stdout + r2.stderr });

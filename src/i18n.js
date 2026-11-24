@@ -5,6 +5,7 @@ export const getLang = () => LANG;
 export const setLang = l => { LANG = l === 'ko' ? 'ko' : 'en'; document.documentElement.lang = LANG; };
 export const LOCALE = () => LANG === 'ko' ? 'ko-KR' : 'en-US';
 export const EN = {
+ "PDF · {p} / {n}쪽": "PDF · p. {p} / {n}",
  "대기열에 추가 ↵": "Queue ↵",
  "지금 작업이 끝나면 이어서 보냅니다": "Sent as soon as the current turn finishes",
  "중단하고 다음 메시지를 바로 보냄": "Interrupted to send the next message",

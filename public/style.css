@@ -433,3 +433,5 @@ body.no-chat #verPane { right: 0; }
 .cq-row button { flex: none; }
 .stop-note { font-size: 11.5px; color: var(--muted); padding: 2px 4px; }
 #chatStatus { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#pageBadge { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 8; pointer-events: none; padding: 4px 12px; border-radius: 999px; background: rgba(30,30,30,.78); color: #fff; font: 600 12.5px/1.4 var(--sans, system-ui); font-variant-numeric: tabular-nums; opacity: 0; transition: opacity .25s; }
+#pageBadge.show { opacity: 1; transition: opacity .05s; }

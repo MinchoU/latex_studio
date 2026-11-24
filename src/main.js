@@ -361,8 +361,23 @@ async function loadPdf(mtime) {
   await layoutPages(anchor);
   anchorNotes();
   old?.destroy();
-  $('#pdfInfo').textContent = _t("PDF · {n}쪽", { n: doc.numPages });
+  updatePageInfo();
 }
+// current page = the one under the middle of the PDF pane; shown in the header and, while scrolling, as a floating badge
+function viewedPage() {
+  const mid = pdfEl.scrollTop + pdfEl.clientHeight / 2; let n = 1;
+  for (const p of pdfEl.querySelectorAll('.page')) { if (p.offsetTop > mid) break; n = +p.dataset.n; }
+  return n;
+}
+function updatePageInfo(flash) {
+  if (!P.doc) return;
+  const n = viewedPage(), total = P.doc.numPages;
+  $('#pdfInfo').textContent = _t("PDF · {p} / {n}쪽", { p: n, n: total });
+  if (!flash || total < 2) return;
+  const b = $('#pageBadge'); b.textContent = `${n} / ${total}`; b.classList.add('show');
+  clearTimeout(updatePageInfo.t); updatePageInfo.t = setTimeout(() => b.classList.remove('show'), 900);
+}
+pdfEl.addEventListener('scroll', () => { if (!updatePageInfo.raf) updatePageInfo.raf = requestAnimationFrame(() => { updatePageInfo.raf = 0; updatePageInfo(true); }); }, { passive: true });
 function currentAnchor() {
   const pages = pdfEl.querySelectorAll('.page');
   const top = pdfEl.scrollTop;

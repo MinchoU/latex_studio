@@ -429,10 +429,15 @@ If the user asks you to remember a rule or preference for this paper (or for all
 
 const validId = id => typeof id === 'string' && /^[a-z0-9]{6,32}$/.test(id);
 function readConv(proj, id) { try { return validId(id) ? JSON.parse(fs.readFileSync(convFile(proj, id), 'utf8')) : null; } catch { return null; } }
+// when Claude last finished answering (the last 'done' event), falling back to the last save
+function repliedAt(c) {
+  for (let i = (c.events || []).length - 1; i >= 0; i--) if (c.events[i].kind === 'done' && c.events[i].t) return new Date(c.events[i].t).toISOString();
+  return c.updated || c.created;
+}
 function listConvs(proj) {
   let names = []; try { names = fs.readdirSync(chatDir(proj)).filter(f => f.endsWith('.json')); } catch {}
   return names.map(f => readConv(proj, f.slice(0, -5))).filter(Boolean)
-    .map(c => ({ id: c.id, title: c.title, created: c.created, updated: c.updated, color: c.color, turns: c.events.filter(e => e.kind === 'start').length }))
+    .map(c => ({ id: c.id, title: c.title, created: c.created, updated: c.updated, replied: repliedAt(c), color: c.color, turns: c.events.filter(e => e.kind === 'start').length }))
     .sort((a, b) => (b.updated || '').localeCompare(a.updated || ''));
 }
 function latestConv(proj) { const l = listConvs(proj)[0]; return l ? readConv(proj, l.id) : null; }
@@ -460,7 +465,7 @@ function makeLive(r, s) {
 }
 const clip = (v, n = 60000) => typeof v === 'string' && v.length > n ? v.slice(0, n) : v;
 function sessSummary(s) {
-  return { id: s.conv.id, title: s.conv.title, color: s.conv.color, running: !!s.child, activity: s.activity, updated: s.conv.updated, changed: s.changed, paused: !!s.paused,
+  return { id: s.conv.id, title: s.conv.title, color: s.conv.color, running: !!s.child, activity: s.activity, updated: s.conv.updated, replied: repliedAt(s.conv), changed: s.changed, paused: !!s.paused,
     queue: s.queue.map(q => ({ id: q.qid, prompt: clip(q.prompt, 400), images: (q.images || []).length })),
     edits: s.edits.filter(e => !e.failed && !e.undone).map(e => ({ i: e.i, tool: e.tool, file: e.file, old: clip(e.old), new: clip(e.new) })) };
 }

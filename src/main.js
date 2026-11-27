@@ -1114,7 +1114,7 @@ async function renderChatHist() {
   el.innerHTML = `<div class="note-row muted">${_t("불러오는 중…")}</div>`;
   let r; try { r = await api('GET', '/api/claude/chats?' + q()); } catch (e) { el.innerHTML = `<div class="note-row muted">${esc(e.message)}</div>`; return; }
   el.innerHTML = `<div class="notes-head"><span>${_t("지난 대화 {n}개", { n: r.chats.length })}</span><span class="spacer"></span><button class="ghost small" data-act="new">＋ ${_t("새 대화")}</button></div>`
-    + (r.chats.length ? r.chats.map(c => `<div class="note-row hist-row ${c.id === S.convId ? 'current' : ''}" data-id="${esc(c.id)}" style="--sc:${sessColor(c.color)}"><div class="hist-title"><span class="hist-dot ${c.live ? 'live' : ''} ${c.running ? 'run' : ''}"></span>${esc(c.title || _t("(제목 없음)"))}</div><div class="meta">${relTime(c.updated || c.created)} · ${_t("{n}번 주고받음", { n: c.turns })}${c.running ? ' · ' + _t("작업 중") : ''}</div><button class="icon hist-ren" data-ren="${esc(c.id)}" title="${_t("이름 바꾸기")}">✎</button><button class="icon hist-del" data-del="${esc(c.id)}" title="${_t("삭제")}">✕</button></div>`).join('')
+    + (r.chats.length ? r.chats.map(c => `<div class="note-row hist-row ${c.id === S.convId ? 'current' : ''}" data-id="${esc(c.id)}" style="--sc:${sessColor(c.color)}"><div class="hist-title"><span class="hist-dot ${c.live ? 'live' : ''} ${c.running ? 'run' : ''}"></span>${esc(c.title || _t("(제목 없음)"))}</div><div class="meta">${relTime(c.replied || c.updated || c.created)} · ${_t("{n}번 주고받음", { n: c.turns })}${c.running ? ' · ' + _t("작업 중") : ''}</div><button class="icon hist-ren" data-ren="${esc(c.id)}" title="${_t("이름 바꾸기")}">✎</button><button class="icon hist-del" data-del="${esc(c.id)}" title="${_t("삭제")}">✕</button></div>`).join('')
       : `<div class="note-row muted">${_t("아직 저장된 대화가 없습니다.")}</div>`);
   el.querySelector('[data-act="new"]').onclick = () => { el.classList.add('hidden'); $('#newChatBtn').click(); };
   el.querySelectorAll('[data-del]').forEach(b => b.onclick = async ev => {
@@ -1364,6 +1364,8 @@ function editTitle(titleEl, id, done) {
   inp.addEventListener('blur', () => finish(true));
   ['click', 'mousedown', 'dblclick'].forEach(t => inp.addEventListener(t, e => e.stopPropagation()));
 }
+// keep the "N min ago" labels fresh
+setInterval(() => { if (S.sessions?.size && !document.hidden) renderSessions(); }, 30000);
 function renderSessions() {
   const el = $('#sessBar'); if (!el) return;
   if (S.renaming && el.querySelector('.title-edit')) return;
@@ -1371,7 +1373,7 @@ function renderSessions() {
   el.classList.toggle('hidden', !list.length);
   el.innerHTML = list.map(x => `<div class="sess-row ${x.id === S.convId ? 'on' : ''} ${x.running ? 'run' : ''}" data-id="${esc(x.id)}" style="--sc:${sessColor(x.color)}">
     <span class="sess-dot">${sessLetter(x.color)}</span>
-    <div class="sess-main"><div class="sess-title" title="${_t("더블클릭해서 이름 바꾸기")}">${esc(x.title || _t("(제목 없음)"))}</div><div class="sess-act">${activityText(x)}</div></div>
+    <div class="sess-main"><div class="sess-top"><div class="sess-title" title="${_t("더블클릭해서 이름 바꾸기")}">${esc(x.title || _t("(제목 없음)"))}</div>${x.replied && !x.running ? `<span class="sess-when" title="${_t("마지막 응답")}: ${esc(new Date(x.replied).toLocaleString(LOCALE()))}">${relTime(x.replied)}</span>` : ''}</div><div class="sess-act">${activityText(x)}</div></div>
     <div class="sess-btns"><button class="icon sess-ren" data-act="rename" title="${_t("이름 바꾸기")}">✎</button>${x.edits.length ? `<button class="ghost small" data-act="diff" title="${_t("이 세션이 바꾼 부분 전후 비교 (컴파일 없이)")}">${_t("전후")}</button>` : ''}${!x.running && (x.edits.length || x.changed?.length) ? `<button class="icon" data-act="undo" title="${_t("이 세션의 마지막 변경 되돌리기 (다른 세션 변경은 유지)")}">↶</button>` : ''}${x.running ? `<button class="icon" data-act="stop" title="${_t("중지")}">■</button>` : `<button class="icon" data-act="close" title="${_t("목록에서 닫기 (기록은 남음)")}">✕</button>`}</div>
   </div>`).join('') + (list.length ? `<button class="sess-new ghost small" title="${_t("다른 세션을 동시에 시작")}">＋ ${_t("새 세션")}</button>` : '');
   el.querySelectorAll('.sess-row').forEach(row => row.onclick = e => {

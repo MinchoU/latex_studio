@@ -281,6 +281,9 @@ a.loc:hover { background: var(--claude-soft); border-bottom-style: solid; }
 @keyframes sessPulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--sc) 60%, transparent); } 100% { box-shadow: 0 0 0 7px transparent; } }
 .sess-main { flex: 1; min-width: 0; }
 .sess-title { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sess-top { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.sess-top .sess-title { flex: 1; min-width: 0; }
+.sess-when { flex: none; font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .sess-act { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sess-act a.loc { color: var(--sc); border-bottom-color: color-mix(in srgb, var(--sc) 60%, transparent); }
 .sess-btns { display: flex; gap: 2px; align-items: center; flex: none; }

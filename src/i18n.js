@@ -105,6 +105,7 @@ export const EN = {
  "첨부한 이미지를 봐줘.": "Take a look at the attached image(s).",
  "새 대화를 시작합니다. 다른 세션이 작업 중이어도 동시에 돌릴 수 있습니다.": "Starting a new chat. It can run alongside other working sessions.",
  "방금": "just now",
+ "마지막 응답": "Last reply",
  "{n}분 전": "{n} min ago",
  "{n}시간 전": "{n} h ago",
  "{n}일 전": "{n} d ago",

@@ -115,19 +115,30 @@ body.no-chat #chat, body.no-chat .splitter[data-col="chat"] { display: none; }
 
 #chat { display: flex; flex-direction: column; background: var(--panel); min-width: 0; }
 #messages { flex: 1; overflow: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+/* never squash chat items when the list overflows: items with overflow:hidden (.tool) would shrink to a bare border line */
+#messages > * { flex-shrink: 0; }
 .hint { font-size: 12px; color: var(--muted); background: var(--panel2); border-radius: 8px; padding: 10px 12px; }
 .hint ul { margin: 6px 0 0; padding-left: 18px; } .hint li { margin: 3px 0; }
 .msg { font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
 .msg.user { align-self: flex-end; background: var(--sel); padding: 7px 11px; border-radius: 12px 12px 3px 12px; max-width: 90%; white-space: pre-wrap; }
 .msg.assistant p { margin: 0 0 6px; } .msg.assistant p:last-child { margin: 0; }
 .msg.assistant code { font: 12px var(--mono); background: var(--panel2); padding: 1px 4px; border-radius: 4px; }
-.msg.assistant pre { font: 12px/1.4 var(--mono); background: var(--panel2); padding: 8px; border-radius: 6px; overflow-x: auto; white-space: pre-wrap; }
+.msg.assistant pre { font: 12px/1.4 var(--mono); background: var(--panel2); padding: 8px; border-radius: 6px; overflow-x: auto; white-space: pre; }
+.msg.assistant .md-table { overflow-x: auto; margin: 6px 0; }
+.msg.assistant table { border-collapse: collapse; font-size: 12.5px; }
+.msg.assistant th, .msg.assistant td { border: 1px solid var(--line); padding: 4px 8px; vertical-align: top; text-align: left; }
+.msg.assistant th { background: var(--panel2); font-weight: 600; }
 .msg.assistant ul, .msg.assistant ol { margin: 4px 0; padding-left: 20px; }
 .tool { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
 .tool summary { padding: 4px 8px; cursor: pointer; list-style: none; display: flex; gap: 6px; }
 .tool summary::-webkit-details-marker { display: none; }
 .tool .body { font: 11.5px/1.45 var(--mono); max-height: 260px; overflow: auto; border-top: 1px solid var(--line); }
 .tool .body div { padding: 0 8px; white-space: pre-wrap; }
+.tool .body:empty { display: none; }
+.tool .body .cmd { padding: 4px 8px; color: var(--text); }
+.tool .body .out { padding: 4px 8px; border-top: 1px dashed var(--line); max-height: 200px; overflow: auto; }
+.tool .body .out.err { color: var(--del-ink); }
+.tool.failed { border-color: var(--del-ink); }
 .tool .body .d { background: var(--del); color: var(--del-ink); } .tool .body .a { background: var(--add); color: var(--add-ink); }
 .done-row { font-size: 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; color: var(--muted); border-top: 1px dashed var(--line); padding-top: 6px; }
 .err-msg { color: var(--err); font-size: 12px; white-space: pre-wrap; }

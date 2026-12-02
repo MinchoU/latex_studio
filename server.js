@@ -586,9 +586,15 @@ async function startChat(r, ws, msg) {
         if (e?.type === 'content_block_delta' && e.delta?.type === 'text_delta') chatEmit(r, s, { kind: 'delta', text: e.delta.text });
         else if (e?.type === 'content_block_start' && e.content_block?.type === 'text') { s.activity = { kind: 'writing' }; chatEmit(r, s, { kind: 'text_start' }); broadcastSessions(r); }
       } else if (ev.type === 'assistant') {
-        for (const c of ev.message?.content || []) if (c.type === 'tool_use') { recordTool(r, s, c); chatEmit(r, s, { kind: 'tool', name: c.name, input: trimInput(c.input) }); broadcastSessions(r); }
+        for (const c of ev.message?.content || []) if (c.type === 'tool_use') { recordTool(r, s, c); chatEmit(r, s, { kind: 'tool', id: c.id, name: c.name, input: trimInput(c.input) }); broadcastSessions(r); }
       } else if (ev.type === 'user') {
-        for (const c of ev.message?.content || []) if (c.type === 'tool_result' && c.is_error) { for (const e of s.edits) if (e.id === c.tool_use_id) e.failed = true; broadcastSessions(r); }
+        for (const c of ev.message?.content || []) {
+          if (c.type !== 'tool_result') continue;
+          if (c.is_error) { for (const e of s.edits) if (e.id === c.tool_use_id) e.failed = true; broadcastSessions(r); }
+          // the tool's output, so the chat can show it under the call (capped: transcripts are kept on disk)
+          const out = typeof c.content === 'string' ? c.content : (Array.isArray(c.content) ? c.content.filter(x => x?.type === 'text').map(x => x.text).join('\n') : '');
+          chatEmit(r, s, { kind: 'tool_out', id: c.tool_use_id, text: out.length > 3000 ? out.slice(0, 3000) + '\n…' : out, isError: !!c.is_error });
+        }
       } else if (ev.type === 'result') {
         s.session = ev.session_id || s.session;
         chatEmit(r, s, { kind: 'result', isError: ev.is_error, text: ev.is_error ? ev.result : undefined, cost: ev.total_cost_usd, ms: ev.duration_ms });

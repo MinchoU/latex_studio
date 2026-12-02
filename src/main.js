@@ -29,7 +29,7 @@ const LS = {
 // ------------------------------------------------------------------ state
 const S = {
   proj: null, files: [], cfg: {}, open: new Map(), cur: null, ws: null,
-  compile: null, git: null, sessions: new Map(), convId: undefined,
+  compile: null, git: null, sessions: new Map(), convId: undefined, toolEls: new Map(),
 };
 const q = (extra = {}) => new URLSearchParams({ p: S.proj, ...extra }).toString();
 async function api(method, url, body, raw) {
@@ -1088,7 +1088,7 @@ $('#newChatBtn').onclick = () => { renderConv(null, true); $('#chatInput').focus
 const HINT_HTML = $('#messages').innerHTML;
 function renderConv(conv, fresh) {
   const el = $('#messages');
-  curMsg = null; curText = ''; S.thinkEl = null;
+  curMsg = null; curText = ''; S.thinkEl = null; S.toolEls = new Map();
   S.convId = conv?.id || null;
   if (S.proj) LS.set('conv.' + S.proj, S.convId);
   renderSessions(); setChatBusy(viewedRunning());
@@ -1196,6 +1196,7 @@ function mdRaw(s) {
   return blocks.map((b, i) => {
     if (i % 2) return `<pre>${esc(b.replace(/^\w*\n/, ''))}</pre>`;
     return b.split(/\n{2,}/).map(p => {
+      const tbl = mdTable(p); if (tbl) return tbl;
       let h = esc(p).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
       if (/^\s*([-*]|\d+\.) /m.test(p) && p.split('\n').every(l => /^\s*([-*]|\d+\.) /.test(l) || !l.trim())) {
         const ordered = /^\s*\d+\./.test(p);
@@ -1204,6 +1205,18 @@ function mdRaw(s) {
       return `<p>${h.replace(/\n/g, '<br>')}</p>`;
     }).join('');
   }).join('');
+}
+// GitHub-style pipe table: header row, |---|:--:| separator, body rows. Returns null if the paragraph isn't one.
+function mdTable(p) {
+  const lines = p.trim().split('\n');
+  if (lines.length < 2 || !lines.every(l => l.trim().startsWith('|'))) return null;
+  const cells = l => l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+  const sep = cells(lines[1]);
+  if (!sep.every(c => /^:?-+:?$/.test(c))) return null;
+  const align = sep.map(c => c.endsWith(':') ? (c.startsWith(':') ? 'center' : 'right') : '');
+  const inline = c => esc(c).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+  const row = (l, tag) => `<tr>${cells(l).map((c, i) => `<${tag}${align[i] ? ` style="text-align:${align[i]}"` : ''}>${inline(c)}</${tag}>`).join('')}</tr>`;
+  return `<div class="md-table"><table><thead>${row(lines[0], 'th')}</thead><tbody>${lines.slice(2).map(l => row(l, 'td')).join('')}</tbody></table></div>`;
 }
 function lineDiff(a = '', b = '') {
   const A = a.split('\n'), B = b.split('\n');
@@ -1238,11 +1251,22 @@ function onClaude(m, replay = false, undoable = true) {
     let body = '';
     if (m.name === 'Edit') body = lineDiff(i.old_string, i.new_string);
     else if (m.name === 'Write') body = (i.content || '').split('\n').slice(0, 80).map(l => `<div class="a">+ ${esc(l)}</div>`).join('');
+    else if (m.name === 'Bash') body = `<div class="cmd">$ ${esc(i.command || '')}</div>`;
+    else if (m.name !== 'Read') { // other tools (search, agents, …): show their inputs
+      const rest = Object.entries(i).filter(([k, v]) => k !== 'file_path' && v !== '' && v != null);
+      if (rest.length) body = `<div class="cmd">${esc(rest.map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join('\n'))}</div>`;
+    }
     const rf = i.file_path && resolveFile(file);
     const find = m.name === 'Edit' ? (i.new_string || '').split('\n').find(l => l.trim()) : '';
-    const fileHtml = rf ? `<a class="loc" data-f="${esc(rf)}"${find ? ` data-find="${esc(find.trim().slice(0, 200))}"` : ''}${i.offset ? ` data-l="${+i.offset}"` : ''} title="${_t("에디터에서 열기")}">${esc(file)}</a>` : esc(file);
-    const d = addEl('tool', body ? `<details><summary>${label} <b>${fileHtml}</b></summary><div class="body">${body}</div></details>` : `<div style="padding:4px 8px">${label} ${fileHtml}</div>`);
+    const fileHtml = m.name === 'Bash' ? esc(i.description || (i.command || '').split('\n')[0].slice(0, 80))
+      : rf ? `<a class="loc" data-f="${esc(rf)}"${find ? ` data-find="${esc(find.trim().slice(0, 200))}"` : ''}${i.offset ? ` data-l="${+i.offset}"` : ''} title="${_t("에디터에서 열기")}">${esc(file)}</a>` : esc(file);
+    const d = addEl('tool', `<details><summary>${label} <b>${fileHtml}</b></summary><div class="body">${body}</div></details>`);
     if (m.name === 'Edit' || m.name === 'Write') d.querySelector('details').open = true;
+    if (m.id) S.toolEls.set(m.id, d);
+  } else if (m.kind === 'tool_out') {
+    const d = S.toolEls.get(m.id); if (!d || !m.text?.trim()) return;
+    if (m.isError) d.classList.add('failed');
+    d.querySelector('.body').insertAdjacentHTML('beforeend', `<div class="out${m.isError ? ' err' : ''}">${esc(m.text.replace(/\n+$/, ''))}</div>`);
   } else if (m.kind === 'result') {
     curMsg?.classList.remove('typing');
     if (m.isError && m.text) addEl('err-msg', esc(m.text));

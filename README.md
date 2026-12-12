@@ -30,6 +30,14 @@ npm start            # builds the client and serves http://127.0.0.1:5050
 
 Open http://127.0.0.1:5050. Before the first request, the Claude pane on the right shows which Claude account and plan will be used and asks you to confirm.
 
+### Windows
+
+Works with [MiKTeX](https://miktex.org) (or TeX Live), [Git for Windows](https://git-scm.com) and the native Claude Code installer (`~\.local\bin\claude.exe`). The default MiKTeX and Git install folders are found even if they are not on `PATH`.
+
+- Compiling does not use `latexmk` on Windows (it needs Perl, and Windows 11 Smart App Control blocks Strawberry Perl's unsigned DLLs). The server runs the engine itself: engine → bibtex / biber / makeindex when needed → reruns until cross-references settle.
+- In MiKTeX, enable installing missing packages on the fly (MiKTeX Console → Settings, or `initexmf --set-config-value [MPM]AutoInstall=1`). The first compile of a document that needs new packages can take a while.
+- A GitHub/Overleaf token entered when cloning is stored in Windows Credential Manager (`credential.helper=manager`).
+
 ### macOS app (optional)
 
 ```bash

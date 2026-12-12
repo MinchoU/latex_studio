@@ -24,7 +24,18 @@ const NOTES = '.latexstudio-notes.json'; // PDF highlight memos (shared with Cla
 const IGNORE = new Set(['.git', BUILD, 'node_modules', '.DS_Store']);
 const TEXT_EXT = new Set(['.tex', '.bib', '.sty', '.cls', '.bst', '.txt', '.md', '.bbx', '.cbx', '.def', '.cfg', '.clo', '.ltx', '.dtx', '.ins', '.latexmkrc', '.json', '.yaml', '.yml', '.csv', '.py', '.sh', '.tikz', '.pgf']);
 const TEXBIN = '/Library/TeX/texbin';
-const ENV = { ...process.env, PATH: `${TEXBIN}:/opt/homebrew/bin:/usr/local/bin:${process.env.PATH}` };
+const IS_WIN = process.platform === 'win32';
+// On Windows the variable is usually spelled "Path", entries are ';'-separated, and the macOS dirs don't apply.
+// Add the default MiKTeX (per-user / all-users) and Git for Windows locations, in case they are not on PATH.
+const PATH_KEY = IS_WIN ? (Object.keys(process.env).find(k => k.toUpperCase() === 'PATH') || 'Path') : 'PATH';
+const EXTRA_BIN = IS_WIN
+  ? [
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'MiKTeX', 'miktex', 'bin', 'x64'),
+    process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'MiKTeX', 'miktex', 'bin', 'x64'),
+    process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Git', 'cmd'),
+  ].filter(Boolean)
+  : [TEXBIN, '/opt/homebrew/bin', '/usr/local/bin'];
+const ENV = { ...process.env, [PATH_KEY]: [...EXTRA_BIN, process.env[PATH_KEY]].join(path.delimiter) };
 
 fs.mkdirSync(ROOT, { recursive: true });
 fs.mkdirSync(STATE_DIR, { recursive: true });
@@ -202,24 +213,69 @@ function parseLog(log, proj) {
   return { errors: uniq, warnings, badboxes };
 }
 
+const TEX_ENV = () => ({ ...ENV, max_print_line: '10000', error_line: '254', half_error_line: '238' });
+const COMPILE_TIMEOUT = 180000;
+
+// latexmk drives the whole build (macOS/Linux). done(code, output)
+function latexmk(proj, cfg, done) {
+  const flag = { pdflatex: '-pdf', xelatex: '-xelatex', lualatex: '-lualatex' }[cfg.engine] || '-pdf';
+  const args = [flag, '-f', '-g', '-interaction=nonstopmode', '-file-line-error', '-synctex=1', `-outdir=${BUILD}`, cfg.main];
+  const child = spawn('latexmk', args, { cwd: proj, env: TEX_ENV(), stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '';
+  child.stdout.on('data', d => { out += d; });
+  child.stderr.on('data', d => { out += d; });
+  const timer = setTimeout(() => child.kill('SIGKILL'), COMPILE_TIMEOUT);
+  child.on('error', e => { out += `\n${e.message}\n`; });
+  child.on('close', code => { clearTimeout(timer); done(code ?? 1, out); });
+}
+
+// Windows: latexmk needs Perl, which Smart App Control may block (unsigned DLLs). Run the signed MiKTeX/TeX Live
+// binaries directly instead: engine → bibtex/biber/makeindex when needed → rerun until references settle.
+function texLoop(proj, cfg, done) {
+  const engine = { pdflatex: 'pdflatex', xelatex: 'xelatex', lualatex: 'lualatex' }[cfg.engine] || 'pdflatex';
+  const name = path.basename(cfg.main.replace(/\.tex$/, ''));
+  const outDir = path.join(proj, BUILD);
+  const at = ext => path.join(outDir, name + ext);
+  const deadline = Date.now() + COMPILE_TIMEOUT;
+  let out = '';
+  const step = (cmd, args) => new Promise(resolve => {
+    out += `\n=== ${cmd} ${args.join(' ')}\n`;
+    const child = spawn(cmd, args, { cwd: proj, env: TEX_ENV(), stdio: ['ignore', 'pipe', 'pipe'] }); // closed stdin: TeX/MiKTeX must never wait for input
+    child.stdout.on('data', d => { out += d; });
+    child.stderr.on('data', d => { out += d; });
+    const timer = setTimeout(() => child.kill('SIGKILL'), Math.max(1000, deadline - Date.now()));
+    child.on('error', e => { out += `${e.message}\n`; });
+    child.on('close', code => { clearTimeout(timer); resolve(code ?? 1); });
+  });
+  const read = async f => { try { return await fsp.readFile(f, 'latin1'); } catch { return ''; } };
+  const tex = () => step(engine, ['-interaction=nonstopmode', '-file-line-error', '-synctex=1', `-output-directory=${BUILD}`, cfg.main]);
+  (async () => {
+    await fsp.mkdir(outDir, { recursive: true });
+    // subfolders of \include'd files must exist in the output dir for their .aux files
+    for (const f of await listFiles(proj)) if (f.dir && !f.path.startsWith(BUILD)) await fsp.mkdir(path.join(outDir, f.path), { recursive: true }).catch(() => {});
+    let code = await tex();
+    const aux = await read(at('.aux'));
+    let extra = false;
+    if (fs.existsSync(at('.bcf'))) { await step('biber', [`--input-directory=${BUILD}`, `--output-directory=${BUILD}`, name]); extra = true; }
+    else if (/\\bibdata\{/.test(aux)) { await step('bibtex', [path.join(BUILD, name)]); extra = true; }
+    if (fs.existsSync(at('.idx'))) { await step('makeindex', ['-o', at('.ind'), at('.idx')]); extra = true; }
+    const rerun = log => /Rerun to get|Label\(s\) may have changed|Please \(?re\)?run/i.test(log);
+    for (let i = 0; i < 4 && Date.now() < deadline; i++) {
+      if (!extra && !rerun(await read(at('.log')))) break;
+      extra = false;
+      code = await tex();
+    }
+    done(code, out);
+  })().catch(e => done(1, out + `\n${e.message}\n`));
+}
+
 async function compile(r) {
   if (r.compiling) { r.pending = true; return; }
   r.compiling = true; r.pending = false;
   const cfg = await readCfg(r.proj);
-  const flag = { pdflatex: '-pdf', xelatex: '-xelatex', lualatex: '-lualatex' }[cfg.engine] || '-pdf';
-  const args = [flag, '-f', '-g', '-interaction=nonstopmode', '-file-line-error', '-synctex=1', `-outdir=${BUILD}`, cfg.main];
   const t0 = Date.now();
   broadcast(r, { type: 'compile', status: 'running' });
-  const child = spawn('latexmk', args, {
-    cwd: r.proj,
-    env: { ...ENV, max_print_line: '10000', error_line: '254', half_error_line: '238' },
-  });
-  let out = '';
-  child.stdout.on('data', d => { out += d; });
-  child.stderr.on('data', d => { out += d; });
-  const timer = setTimeout(() => child.kill('SIGKILL'), 180000);
-  child.on('close', async code => {
-    clearTimeout(timer);
+  (IS_WIN ? texLoop : latexmk)(r.proj, cfg, async (code, out) => {
     const base = cfg.main.replace(/\.tex$/, '');
     const logPath = path.join(r.proj, BUILD, path.basename(base) + '.log');
     let log = '';
@@ -247,6 +303,8 @@ function runInput(cmd, args, input, opts = {}) {
   return new Promise(resolve => {
     const c = spawn(cmd, args, { env: { ...ENV, GIT_TERMINAL_PROMPT: '0' }, cwd: opts.cwd });
     let o = '', e = '';
+    c.on('error', err => resolve({ code: 1, stdout: o, stderr: e + err.message })); // e.g. binary not found: don't crash the server
+    c.stdin.on('error', () => {});
     c.stdout.on('data', d => o += d); c.stderr.on('data', d => e += d);
     c.on('close', code => resolve({ code, stdout: o, stderr: e }));
     c.stdin.end(input);
@@ -343,7 +401,7 @@ function claudeEnv() {
   return env;
 }
 function claudeBin() {
-  for (const p of [path.join(os.homedir(), '.local/bin/claude'), '/opt/homebrew/bin/claude', '/usr/local/bin/claude']) if (fs.existsSync(p)) return p;
+  for (const p of [path.join(os.homedir(), IS_WIN ? '.local/bin/claude.exe' : '.local/bin/claude'), '/opt/homebrew/bin/claude', '/usr/local/bin/claude']) if (fs.existsSync(p)) return p;
   return 'claude';
 }
 
@@ -373,7 +431,11 @@ function spawnClaude(r, { args, onEvent, onDone, input }) {
     }
   });
   child.stderr.on('data', d => { err += d; });
-  child.on('close', code => onDone(code, err));
+  let finished = false;
+  const finish = (code, e) => { if (!finished) { finished = true; onDone(code, e); } };
+  child.on('error', e => finish(1, err + e.message)); // e.g. claude not installed: report instead of crashing the server
+  child.stdin.on('error', () => {});
+  child.on('close', code => finish(code, err));
   child.stdin.end(input);
   return child;
 }
@@ -824,7 +886,9 @@ app.post('/api/git/clone', wrap(async (req, res) => {
   if (fs.existsSync(dir)) throw new Error(tr('Already exists: ', '이미 존재: ') + dir);
   if (token && url.startsWith('https://')) {
     const u = new URL(url);
-    await runInput('git', ['-c', 'credential.helper=osxkeychain', 'credential', 'approve'],
+    // store the token in the OS keychain: macOS Keychain / Windows Credential Manager / whatever helper git is configured with
+    const helper = { darwin: ['-c', 'credential.helper=osxkeychain'], win32: ['-c', 'credential.helper=manager'] }[process.platform] || [];
+    await runInput('git', [...helper, 'credential', 'approve'],
       `protocol=${u.protocol.replace(':', '')}\nhost=${u.host}\nusername=git\npassword=${token}\n\n`);
   }
   const r2 = await run('git', ['clone', url, dir], { timeout: 300000 });
@@ -936,7 +1000,7 @@ app.get('/api/synctex/view', wrap(async (req, res) => {
   const r2 = await run('synctex', ['view', '-i', `${req.query.line}:${req.query.col || 0}:${input}`, '-o', pdfPath(proj, cfg)], { cwd: proj });
   const recs = [];
   let cur = null;
-  for (const L of r2.stdout.split('\n')) {
+  for (const L of r2.stdout.split(/\r?\n/)) {
     const m = L.match(/^(Page|x|y|h|v|W|H):(.*)$/);
     if (!m) continue;
     if (m[1] === 'Page') { cur = { page: +m[2] }; recs.push(cur); } else if (cur) cur[m[1]] = +m[2];
@@ -947,8 +1011,9 @@ app.get('/api/synctex/edit', wrap(async (req, res) => {
   const proj = projOf(req);
   const cfg = await readCfg(proj);
   const r2 = await run('synctex', ['edit', '-o', `${req.query.page}:${req.query.x}:${req.query.y}:${pdfPath(proj, cfg)}`], { cwd: proj });
-  const input = r2.stdout.match(/^Input:(.*)$/m)?.[1];
-  const line = r2.stdout.match(/^Line:(-?\d+)$/m)?.[1];
+  const so = r2.stdout.replace(/\r/g, ''); // Windows synctex prints CRLF
+  const input = so.match(/^Input:(.*)$/m)?.[1];
+  const line = so.match(/^Line:(-?\d+)$/m)?.[1];
   if (!input) return res.json(null);
   let rel = path.relative(proj, path.resolve(proj, input)).split(path.sep).join('/');
   rel = rel.replace(/^(\.\/)+/, '').replace(/\/\.\//g, '/');
